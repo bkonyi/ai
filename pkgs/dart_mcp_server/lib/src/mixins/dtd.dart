@@ -49,6 +49,10 @@ base mixin DartToolingDaemonSupport
   @visibleForTesting
   Iterable<DartToolingDaemon> get dtds => _dtds;
 
+  /// Connected DTD instances available to sibling mixins on this server.
+  @protected
+  Iterable<DartToolingDaemon> get connectedDtds => _dtds;
+
   /// A Map of [VmService] object [Future]s by their VM Service URI.
   ///
   /// [VmService] objects are automatically removed from the Map when they

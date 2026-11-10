@@ -29,6 +29,7 @@ import 'mixins/prompts.dart';
 import 'mixins/pub.dart';
 import 'mixins/pub_dev_search.dart';
 import 'mixins/roots_fallback_support.dart';
+import 'mixins/widget_preview.dart';
 import 'utils/analytics.dart';
 import 'utils/file_system.dart';
 import 'utils/names.dart';
@@ -49,6 +50,7 @@ final class DartMCPServer extends MCPServer
         PubDevSupport,
         DartToolingDaemonSupport,
         FlutterLauncherSupport,
+        WidgetPreviewSupport,
         PromptsSupport,
         DashPrompts,
         PackageUriSupport,

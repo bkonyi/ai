@@ -443,6 +443,28 @@ Found 2 Dart Tooling Daemon instance(s):
         final image = renderResult.content[1] as ImageContent;
         expect(image.mimeType, 'image/png');
         expect(image.data, _samplePngBase64);
+        expect(renderResult.structuredContent, {
+          'root': 'file://$_projectPath',
+          'previewId': 'package:my_app/card.dart::cardPreview',
+          'name': 'Card',
+          'renderedWidth': 400.0,
+          'renderedHeight': 250.0,
+          'pixelRatio': 2.0,
+          'brightness': 'dark',
+          'textScaleFactor': 1.25,
+          'imageBase64': _samplePngBase64,
+          'hasErrors': false,
+          'diagnostics': <Map<String, Object?>>[],
+          'webPreviewUri': 'http://localhost:54321',
+          'sidecarUri':
+              'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
+              'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
+              'brightness=dark',
+          'legacySidecarUri':
+              'sidecar://flutter_widget_preview/live?root=%2Fproject&'
+              'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
+              'brightness=dark',
+        });
 
         // Stop the warm headless session explicitly.
         final stopResult = await client.callTool(
@@ -545,13 +567,24 @@ Found 2 Dart Tooling Daemon instance(s):
         expect(image.mimeType, 'image/png');
         expect(image.data, _samplePngBase64);
         expect(result.structuredContent, {
+          'root': projectRoot.uri,
           'previewId': 'package:my_app/card.dart::overflowPreview',
           'name': 'Overflow Card',
           'renderedWidth': 300.0,
           'renderedHeight': 120.0,
           'pixelRatio': 1.0,
+          'imageBase64': _samplePngBase64,
           'hasErrors': true,
           'diagnostics': [overflowDiagnostic],
+          'webPreviewUri': 'http://localhost:54321',
+          'sidecarUri':
+              'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
+              'previewId=package%3Amy_app%2Fcard.dart%3A%3AoverflowPreview&'
+              'brightness=',
+          'legacySidecarUri':
+              'sidecar://flutter_widget_preview/live?root=%2Fproject&'
+              'previewId=package%3Amy_app%2Fcard.dart%3A%3AoverflowPreview&'
+              'brightness=',
         });
       },
     );
@@ -616,6 +649,25 @@ Found 2 Dart Tooling Daemon instance(s):
       expect(noImageResult.isError, isFalse);
       expect(noImageResult.content, hasLength(1));
       expect(noImageResult.content.single.isText, isTrue);
+      expect(noImageResult.structuredContent, isNot(contains('imageBase64')));
+      expect(noImageResult.structuredContent, {
+        'root': projectRoot.uri,
+        'previewId': 'package:my_app/card.dart::cardPreview',
+        'renderedWidth': 200.0,
+        'renderedHeight': 100.0,
+        'pixelRatio': 1.0,
+        'hasErrors': false,
+        'diagnostics': <Map<String, Object?>>[],
+        'webPreviewUri': 'http://localhost:54321',
+        'sidecarUri':
+            'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
+            'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
+            'brightness=',
+        'legacySidecarUri':
+            'sidecar://flutter_widget_preview/live?root=%2Fproject&'
+            'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
+            'brightness=',
+      });
       expect(captureCount, 1);
 
       compileSuccess = false;
@@ -634,6 +686,30 @@ Found 2 Dart Tooling Daemon instance(s):
         (compileFailureResult.content.single as TextContent).text,
         contains('lib/card.dart:10:5: Error: Expected semicolon.'),
       );
+      expect(compileFailureResult.structuredContent, {
+        'root': projectRoot.uri,
+        'previewId': 'package:my_app/card.dart::cardPreview',
+        'compileSuccess': false,
+        'compileError': 'lib/card.dart:10:5: Error: Expected semicolon.',
+        'errorPreviewCount': 1,
+        'hasErrors': true,
+        'diagnostics': [
+          {
+            'phase': 'compile',
+            'kind': 'compile_error',
+            'summary': 'lib/card.dart:10:5: Error: Expected semicolon.',
+          },
+        ],
+        'webPreviewUri': 'http://localhost:54321',
+        'sidecarUri':
+            'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
+            'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
+            'brightness=',
+        'legacySidecarUri':
+            'sidecar://flutter_widget_preview/live?root=%2Fproject&'
+            'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
+            'brightness=',
+      });
     });
 
     test('converts DTD RpcException (101 not found / 102 ambiguous) into tool '
@@ -2218,6 +2294,265 @@ Found 2 Dart Tooling Daemon instance(s):
         expect(processManager.startedCommands, hasLength(3));
       },
     );
+
+    test('exposes MCP App viewer resource and attaches ui metadata to '
+        'render_widget_preview', () async {
+      final toolsResult = await client.listTools(ListToolsRequest());
+      final renderTool = toolsResult.tools.singleWhere(
+        (tool) => tool.name == ToolNames.renderWidgetPreview.name,
+      );
+      expect((renderTool as Map<String, Object?>)['_meta'], {
+        'ui': {'resourceUri': WidgetPreviewSupport.widgetPreviewViewerUri},
+      });
+
+      final resourcesResult = await client.listResources(
+        ListResourcesRequest(),
+      );
+      final viewerResource = resourcesResult.resources.singleWhere(
+        (resource) =>
+            resource.uri == WidgetPreviewSupport.widgetPreviewViewerUri,
+      );
+      expect(viewerResource.uri, 'ui://widget-preview/viewer.html');
+      expect(viewerResource.mimeType, 'text/html;profile=mcp-app');
+      expect(viewerResource.meta, {
+        'ui': {'prefersBorder': false},
+      });
+
+      final readResult = await client.readResource(
+        ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
+      );
+      expect(readResult.contents, hasLength(1));
+      final content = readResult.contents.single;
+      expect(content.isText, isTrue);
+      final textContent = content as TextResourceContents;
+      expect(textContent.uri, 'ui://widget-preview/viewer.html');
+      expect(textContent.mimeType, 'text/html;profile=mcp-app');
+      expect(textContent.meta, {
+        'ui': {'prefersBorder': false},
+      });
+      expect(textContent.text, isNotEmpty);
+      expect(
+        textContent.text,
+        allOf([
+          contains('<!DOCTYPE html>'),
+          contains('ui/initialize'),
+          contains('ui/notifications/initialized'),
+          contains('ui/notifications/tool-input'),
+          contains('ui/notifications/tool-result'),
+          contains('ui/notifications/host-context-changed'),
+          contains('ui/notifications/size-changed'),
+          contains('ui/resource-teardown'),
+          contains('ui/update-model-context'),
+          contains('ui/message'),
+          contains('com.google.antigravity/toggle-aux-pane'),
+          contains('flutter-widget-preview-live/live/live'),
+          contains('flutter_widget_preview/live'),
+          contains('flutter_widget_preview/'),
+          contains('list_widget_previews'),
+          contains('render_widget_preview'),
+          contains('sync: false'),
+          contains('normalizeFileRootUri'),
+          contains('--color-background-primary'),
+          contains('--color-background-secondary'),
+          contains('--color-text-primary'),
+          contains('--color-text-secondary'),
+          contains('--color-border-primary'),
+          contains('--font-sans'),
+          contains('ResizeObserver'),
+          contains('680'),
+          contains('Interact Live (60fps)'),
+          contains('Attach to Prompt'),
+          contains('Ask Agent'),
+        ]),
+      );
+    });
+
+    test(
+      'round-trips structuredContent root back into list_widget_previews and '
+      'render_widget_preview including symlinked roots',
+      () async {
+        const realPath = '/private/var/folders/mcp_app_rt';
+        const symlinkPath = '/var/folders/mcp_app_rt';
+        fileSystem.directory(realPath).createSync(recursive: true);
+        fileSystem.directory('/var/folders').createSync(recursive: true);
+        fileSystem.link(symlinkPath).createSync(realPath);
+        final symlinkRoot = testHarness.rootForPath(symlinkPath);
+        testHarness.mcpClient.addRoot(symlinkRoot);
+
+        final dtdBroker = await _FakeDtdBroker.start();
+        addTearDown(dtdBroker.close);
+
+        dtdBroker.registerPreviewSession(
+          previewService: 'widget-preview-roundtrip',
+          scaffoldService: 'PreviewScaffold-roundtrip',
+          projectRoot: realPath,
+          onListPreviews: (_) => {
+            'type': 'PreviewListResponse',
+            'previews': [
+              {
+                'id': 'package:my_app/card.dart::cardPreview',
+                'name': 'Card',
+                'hasError': false,
+              },
+            ],
+          },
+          onSyncPreviews: (_) => {
+            'type': 'SyncPreviewsResponse',
+            'compileSuccess': true,
+          },
+          onCapturePreview: (params) => {
+            'type': 'CapturePreviewResponse',
+            'previewId': 'package:my_app/card.dart::cardPreview',
+            'name': 'Card',
+            'renderedWidth': 320.0,
+            'renderedHeight': 240.0,
+            'pixelRatio': 1.0,
+            'brightness': params['brightness'] ?? 'light',
+            'imageBase64': _samplePngBase64,
+            'hasErrors': false,
+            'diagnostics': <Map<String, Object?>>[],
+          },
+        );
+
+        await client.callTool(
+          CallToolRequest(
+            name: DartToolingDaemonSupport.dtdTool.name,
+            arguments: {
+              ParameterNames.command: DtdCommand.connect,
+              ParameterNames.uri: dtdBroker.uri.toString(),
+            },
+          ),
+        );
+
+        final initialResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.renderWidgetPreview.name,
+            arguments: {
+              ParameterNames.root: symlinkRoot.uri,
+              ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+            },
+          ),
+        );
+        expect(initialResult.isError, isFalse);
+        final roundTripRoot =
+            initialResult.structuredContent![ParameterNames.root] as String;
+        expect(roundTripRoot, symlinkRoot.uri);
+        expect(
+          initialResult.structuredContent!['sidecarUri'],
+          contains('root=${Uri.encodeQueryComponent(realPath)}'),
+        );
+
+        final listResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.listWidgetPreviews.name,
+            arguments: {
+              ParameterNames.root: roundTripRoot,
+              ParameterNames.sync: false,
+            },
+          ),
+        );
+        expect(listResult.isError, isNot(true));
+        expect(
+          (listResult.content.single as TextContent).text,
+          contains('cardPreview'),
+        );
+
+        final rerenderResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.renderWidgetPreview.name,
+            arguments: {
+              ParameterNames.root: roundTripRoot,
+              ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+              ParameterNames.brightness: 'dark',
+              ParameterNames.sync: false,
+            },
+          ),
+        );
+        expect(rerenderResult.isError, isFalse);
+        expect(rerenderResult.structuredContent!['brightness'], 'dark');
+        expect(
+          rerenderResult.structuredContent![ParameterNames.root],
+          symlinkRoot.uri,
+        );
+      },
+    );
+
+    test('render_widget_preview succeeds if DTD closes mid-getServiceInfo '
+        'metadata lookup', () async {
+      final dtdBroker = await _FakeDtdBroker.start();
+      addTearDown(dtdBroker.close);
+
+      dtdBroker.registerPreviewSession(
+        previewService: 'widget-preview-meta-disconnect',
+        scaffoldService: 'PreviewScaffold-meta-disconnect',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onCapturePreview: (_) => {
+          'type': 'CapturePreviewResponse',
+          'previewId': 'package:my_app/card.dart::cardPreview',
+          'name': 'Card',
+          'renderedWidth': 200.0,
+          'renderedHeight': 100.0,
+          'pixelRatio': 1.0,
+          'imageBase64': _samplePngBase64,
+          'hasErrors': false,
+          'diagnostics': <Map<String, Object?>>[],
+        },
+      );
+      var serviceInfoCalls = 0;
+      dtdBroker.registerServiceMethod(
+        'widget-preview-meta-disconnect',
+        'getServiceInfo',
+        (_) async {
+          serviceInfoCalls++;
+          if (serviceInfoCalls == 1) {
+            return {
+              'type': 'PreviewServiceInfo',
+              'dtdUri': dtdBroker.uri.toString(),
+              'projectRoot': _projectPath,
+              'previewService': 'widget-preview-meta-disconnect',
+              'scaffoldService': 'PreviewScaffold-meta-disconnect',
+              'scaffoldStream': 'WidgetPreviewScaffold',
+              'webPreviewUri': null,
+              'scaffoldConnected': true,
+            };
+          }
+          // Drop DTD peers while getServiceInfo is in flight so
+          // session.dtd.call throws StateError.
+          await dtdBroker.disconnectClients();
+          return <String, Object?>{};
+        },
+      );
+
+      await client.callTool(
+        CallToolRequest(
+          name: DartToolingDaemonSupport.dtdTool.name,
+          arguments: {
+            ParameterNames.command: DtdCommand.connect,
+            ParameterNames.uri: dtdBroker.uri.toString(),
+          },
+        ),
+      );
+
+      final result = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+          },
+        ),
+      );
+      expect(serviceInfoCalls, 2);
+      expect(result.isError, isFalse);
+      expect(result.content, hasLength(2));
+      expect(result.content[1].isImage, isTrue);
+      expect(result.structuredContent!['imageBase64'], _samplePngBase64);
+      expect(result.structuredContent, isNot(contains('webPreviewUri')));
+    });
   });
 }
 

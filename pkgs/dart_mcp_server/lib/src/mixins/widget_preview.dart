@@ -34,6 +34,7 @@ import '../utils/package_uris.dart';
 import '../utils/process_manager.dart';
 import '../utils/sdk.dart';
 import 'dtd.dart';
+import 'widget_preview_viewer_html.dart';
 
 /// Signature for connecting to a Dart Tooling Daemon WebSocket [uri].
 typedef DtdConnector = Future<DartToolingDaemon> Function(Uri uri);
@@ -42,6 +43,8 @@ const _brightnessDark = 'dark';
 const _brightnessLight = 'light';
 const _capturePreviewMethod = 'capturePreview';
 const _compileErrorKey = 'compileError';
+const _compileErrorKind = 'compile_error';
+const _compilePhase = 'compile';
 const _compileSuccessKey = 'compileSuccess';
 const _defaultHeadlessStartupTimeout = Duration(seconds: 90);
 const _defaultScaffoldConnectTimeout = Duration(
@@ -66,25 +69,32 @@ const _headlessFlag = '--headless';
 const _idKey = 'id';
 const _imageBase64Key = 'imageBase64';
 const _kindKey = 'kind';
+const _legacySidecarTarget = 'flutter_widget_preview/live';
+const _legacySidecarUriKey = 'legacySidecarUri';
 const _lenientUtf8Decoder = Utf8Decoder(allowMalformed: true);
 const _listFlag = '--list';
 const _listPreviewsMethod = 'listPreviews';
+const _liveSidecarTarget = 'flutter-widget-preview-live/live/live';
 const _machineFlag = '--machine';
 const _maxCollectedLogLines = 500;
+const _mcpAppMimeType = 'text/html;profile=mcp-app';
 const _paramsKey = 'params';
 const _phaseKey = 'phase';
 const _pixelRatioKey = 'pixelRatio';
 const _pngMimeType = 'image/png';
+const _prefersBorderKey = 'prefersBorder';
 const _previewScaffoldServicePrefix = 'PreviewScaffold';
 const _previewServiceKey = 'previewService';
 const _previewsKey = 'previews';
 const _projectRootKey = 'projectRoot';
 const _renderedHeightKey = 'renderedHeight';
 const _renderedWidthKey = 'renderedWidth';
+const _resourceUriKey = 'resourceUri';
 const _scaffoldConnectedEvent = 'Connected';
 const _scaffoldConnectedKey = 'scaffoldConnected';
 const _scaffoldServiceKey = 'scaffoldService';
 const _scaffoldStreamKey = 'scaffoldStream';
+const _sidecarUriKey = 'sidecarUri';
 const _startSubcommand = 'start';
 const _stoppedKey = 'stopped';
 const _summaryKey = 'summary';
@@ -95,7 +105,10 @@ const _taskkillPidFlag = '/PID';
 const _taskkillTreeFlag = '/T';
 const _timeoutMsKey = 'timeoutMs';
 const _toolingDaemonCommand = 'tooling-daemon';
+const _uiMetaKey = 'ui';
 const _uriKey = 'uri';
+const _urlKey = 'url';
+const _webPreviewUriKey = 'webPreviewUri';
 const _widgetPreviewCommand = 'widget-preview';
 const _widgetPreviewInitializingEvent = 'widget_preview.initializing';
 const _widgetPreviewScaffoldStreamPrefix = 'WidgetPreviewScaffold';
@@ -115,6 +128,7 @@ base mixin WidgetPreviewSupport
     on
         ToolsSupport,
         LoggingSupport,
+        ResourcesSupport,
         RootsTrackingSupport,
         DartToolingDaemonSupport
     implements ProcessManagerSupport, SdkSupport, FileSystemSupport {
@@ -157,8 +171,27 @@ base mixin WidgetPreviewSupport
     registerTool(listWidgetPreviewsTool, _listWidgetPreviews);
     registerTool(renderWidgetPreviewTool, _renderWidgetPreview);
     registerTool(stopWidgetPreviewTool, _stopWidgetPreview);
+    addResource(widgetPreviewViewerResource, _readWidgetPreviewViewerResource);
     return super.initialize(request);
   }
+
+  /// Resource URI for the interactive MCP App widget preview viewer.
+  @visibleForTesting
+  static const widgetPreviewViewerUri = 'ui://widget-preview/viewer.html';
+
+  /// MCP App UI resource registered for [renderWidgetPreviewTool].
+  @visibleForTesting
+  static final widgetPreviewViewerResource = Resource(
+    uri: widgetPreviewViewerUri,
+    name: 'Flutter Widget Preview Viewer',
+    description:
+        'Interactive MCP App UI for inspecting, resizing, theming, '
+        'annotating, and opening live Flutter widget previews.',
+    mimeType: _mcpAppMimeType,
+    meta: Meta.fromMap(const {
+      _uiMetaKey: {_prefersBorderKey: false},
+    }),
+  );
 
   @visibleForTesting
   static final allTools = <Tool>[
@@ -212,6 +245,9 @@ base mixin WidgetPreviewSupport
       title: 'Render widget preview',
       readOnlyHint: true,
     ),
+    meta: Meta.fromMap(const {
+      _uiMetaKey: {_resourceUriKey: widgetPreviewViewerUri},
+    }),
     inputSchema: Schema.object(
       properties: {
         ParameterNames.root: rootSchema,
@@ -278,9 +314,8 @@ base mixin WidgetPreviewSupport
   )..categories = [FeatureCategory.flutter];
 
   Future<CallToolResult> _listWidgetPreviews(CallToolRequest request) async {
-    final (:normalizedRoot, :errorResult) = await _validateAndNormalizeRoot(
-      request.arguments,
-    );
+    final (:normalizedRoot, rootUri: _, :errorResult) =
+        await _validateAndNormalizeRoot(request.arguments);
     if (errorResult != null) return errorResult;
 
     final args = request.arguments ?? const <String, Object?>{};
@@ -332,10 +367,24 @@ base mixin WidgetPreviewSupport
     }
   }
 
+  ReadResourceResult _readWidgetPreviewViewerResource(
+    ReadResourceRequest request,
+  ) => ReadResourceResult(
+    contents: [
+      TextResourceContents(
+        uri: request.uri,
+        text: widgetPreviewViewerHtml,
+        mimeType: _mcpAppMimeType,
+        meta: Meta.fromMap(const {
+          _uiMetaKey: {_prefersBorderKey: false},
+        }),
+      ),
+    ],
+  );
+
   Future<CallToolResult> _renderWidgetPreview(CallToolRequest request) async {
-    final (:normalizedRoot, :errorResult) = await _validateAndNormalizeRoot(
-      request.arguments,
-    );
+    final (:normalizedRoot, :rootUri, :errorResult) =
+        await _validateAndNormalizeRoot(request.arguments);
     if (errorResult != null) return errorResult;
 
     final args = request.arguments!;
@@ -360,6 +409,7 @@ base mixin WidgetPreviewSupport
           params: {_timeoutMsKey: _defaultSyncTimeoutMs},
         );
         if (syncResponse.result[_compileSuccessKey] == false) {
+          await _tryPopulateWebPreviewUri(session);
           final compileError =
               (syncResponse.result[_compileErrorKey] as String?) ??
               'Failed to compile widget previews.';
@@ -367,11 +417,29 @@ base mixin WidgetPreviewSupport
             isError: true,
             content: [Content.text(text: compileError)],
             structuredContent: {
+              ParameterNames.root: rootUri!,
+              ParameterNames.previewId: previewId,
+              ParameterNames.brightness: ?brightness,
+              ParameterNames.textScaleFactor: ?textScaleFactor,
               _compileSuccessKey: false,
               _compileErrorKey: compileError,
               if (syncResponse.result[_errorPreviewCountKey]
                   case final int count)
                 _errorPreviewCountKey: count,
+              _hasErrorsKey: true,
+              _diagnosticsKey: [
+                {
+                  _phaseKey: _compilePhase,
+                  _kindKey: _compileErrorKind,
+                  _summaryKey: compileError,
+                },
+              ],
+              _webPreviewUriKey: ?session.webPreviewUri,
+              ..._buildSidecarUriFields(
+                brightness: brightness,
+                previewId: previewId,
+                root: normalizedRoot,
+              ),
             },
           )..failureReason = CallToolFailureReason.wrappedServiceIssue;
         }
@@ -395,6 +463,7 @@ base mixin WidgetPreviewSupport
           ParameterNames.includeImage: includeImage,
         },
       );
+      await _tryPopulateWebPreviewUri(session);
 
       final result = captureResponse.result;
       final resolvedPreviewId =
@@ -403,8 +472,17 @@ base mixin WidgetPreviewSupport
       final renderedWidth = (result[_renderedWidthKey] as num?)?.toDouble();
       final renderedHeight = (result[_renderedHeightKey] as num?)?.toDouble();
       final pixelRatio = (result[_pixelRatioKey] as num?)?.toDouble();
+      final resolvedBrightness =
+          (result[ParameterNames.brightness] as String?) ?? brightness;
+      final resolvedTextScaleFactor =
+          (result[ParameterNames.textScaleFactor] as num?)?.toDouble() ??
+          textScaleFactor;
       final rawImageBase64 = result[_imageBase64Key] as String?;
       final cleanBase64 = _stripDataUriPrefix(rawImageBase64);
+      final resolvedImageBase64 =
+          includeImage && cleanBase64 != null && cleanBase64.isNotEmpty
+          ? cleanBase64
+          : null;
       final diagnostics = switch (result[_diagnosticsKey]) {
         final List<Object?> items => [
           for (final item in items)
@@ -427,21 +505,31 @@ base mixin WidgetPreviewSupport
 
       final content = <Content>[
         Content.text(text: summaryText),
-        if (includeImage && cleanBase64 != null && cleanBase64.isNotEmpty)
-          Content.image(data: cleanBase64, mimeType: _pngMimeType),
+        if (resolvedImageBase64 != null)
+          Content.image(data: resolvedImageBase64, mimeType: _pngMimeType),
       ];
 
       final toolResult = CallToolResult(
         content: content,
         isError: hasErrors,
         structuredContent: {
+          ParameterNames.root: rootUri!,
           ParameterNames.previewId: resolvedPreviewId,
           ParameterNames.name: ?name,
           _renderedWidthKey: ?renderedWidth,
           _renderedHeightKey: ?renderedHeight,
           _pixelRatioKey: ?pixelRatio,
+          ParameterNames.brightness: ?resolvedBrightness,
+          ParameterNames.textScaleFactor: ?resolvedTextScaleFactor,
+          _imageBase64Key: ?resolvedImageBase64,
           _hasErrorsKey: hasErrors,
           _diagnosticsKey: diagnostics,
+          _webPreviewUriKey: ?session.webPreviewUri,
+          ..._buildSidecarUriFields(
+            brightness: resolvedBrightness,
+            previewId: resolvedPreviewId,
+            root: normalizedRoot,
+          ),
         },
       );
       if (hasErrors) {
@@ -464,9 +552,8 @@ base mixin WidgetPreviewSupport
   }
 
   Future<CallToolResult> _stopWidgetPreview(CallToolRequest request) async {
-    final (:normalizedRoot, :errorResult) = await _validateAndNormalizeRoot(
-      request.arguments,
-    );
+    final (:normalizedRoot, rootUri: _, :errorResult) =
+        await _validateAndNormalizeRoot(request.arguments);
     if (errorResult != null) return errorResult;
 
     final rootKey = _rootCacheKey(normalizedRoot!);
@@ -711,6 +798,7 @@ base mixin WidgetPreviewSupport
       _getServiceInfoMethod,
     );
     final initialResult = initialInfo.result;
+    _updateWebPreviewUri(session, initialResult);
     final initialConnected =
         initialResult[_scaffoldConnectedKey] as bool? ?? false;
     if (initialConnected && await _isCapturePreviewRegistered(session)) {
@@ -765,6 +853,7 @@ base mixin WidgetPreviewSupport
 
       while (true) {
         final info = await _callPreviewService(session, _getServiceInfoMethod);
+        _updateWebPreviewUri(session, info.result);
         final connected = info.result[_scaffoldConnectedKey] as bool? ?? false;
         if (connected && await _isCapturePreviewRegistered(session)) {
           return;
@@ -801,12 +890,15 @@ base mixin WidgetPreviewSupport
     }
   }
 
-  Future<({String? normalizedRoot, CallToolResult? errorResult})>
+  Future<
+    ({String? normalizedRoot, String? rootUri, CallToolResult? errorResult})
+  >
   _validateAndNormalizeRoot(Map<String, Object?>? arguments) async {
     final rawRoot = arguments?[ParameterNames.root];
     if (rawRoot != null && rawRoot is! String) {
       return (
         normalizedRoot: null,
+        rootUri: null,
         errorResult: CallToolResult(
           content: [
             TextContent(
@@ -820,6 +912,7 @@ base mixin WidgetPreviewSupport
     if (rawRoot is String && rawRoot.contains('\x00')) {
       return (
         normalizedRoot: null,
+        rootUri: null,
         errorResult: CallToolResult(
           content: [
             TextContent(
@@ -837,6 +930,7 @@ base mixin WidgetPreviewSupport
     } catch (e) {
       return (
         normalizedRoot: null,
+        rootUri: null,
         errorResult: CallToolResult(
           content: [TextContent(text: 'Failed to retrieve project roots: $e')],
           isError: true,
@@ -850,6 +944,7 @@ base mixin WidgetPreviewSupport
       if (parsedRootUri == null) {
         return (
           normalizedRoot: null,
+          rootUri: null,
           errorResult: CallToolResult(
             content: [TextContent(text: 'Invalid root URI: $rawRoot')],
             isError: true,
@@ -864,6 +959,7 @@ base mixin WidgetPreviewSupport
               null) {
         return (
           normalizedRoot: null,
+          rootUri: null,
           errorResult: CallToolResult(
             content: [
               TextContent(
@@ -885,7 +981,7 @@ base mixin WidgetPreviewSupport
         knownRoots: currentKnownRoots,
       );
       if (validation.errorResult case final error?) {
-        return (normalizedRoot: null, errorResult: error);
+        return (normalizedRoot: null, rootUri: null, errorResult: error);
       }
       final root = validation.root!;
       final parsedValidatedUri = Uri.tryParse(root.uri);
@@ -898,6 +994,7 @@ base mixin WidgetPreviewSupport
       if (convertedPath == null) {
         return (
           normalizedRoot: null,
+          rootUri: null,
           errorResult: CallToolResult(
             content: [TextContent(text: 'Invalid root URI: ${root.uri}')],
             isError: true,
@@ -932,6 +1029,7 @@ base mixin WidgetPreviewSupport
       if (!withinApprovedRoot) {
         return (
           normalizedRoot: null,
+          rootUri: null,
           errorResult: CallToolResult(
             content: [
               TextContent(
@@ -947,11 +1045,13 @@ base mixin WidgetPreviewSupport
       }
       return (
         normalizedRoot: _normalizeProjectRoot(rawPath),
+        rootUri: root.uri,
         errorResult: null,
       );
     } on FormatException catch (e) {
       return (
         normalizedRoot: null,
+        rootUri: null,
         errorResult: CallToolResult(
           content: [TextContent(text: 'Invalid root URI "$rawRoot": $e')],
           isError: true,
@@ -1088,6 +1188,7 @@ base mixin WidgetPreviewSupport
         ownsDtdConnection: false,
         previewService: headless.previewService,
         scaffoldService: headless.scaffoldService,
+        webPreviewUri: headless.webPreviewUri,
       );
     }
 
@@ -1143,6 +1244,7 @@ base mixin WidgetPreviewSupport
       ownsDtdConnection: false,
       previewService: headless.previewService,
       scaffoldService: headless.scaffoldService,
+      webPreviewUri: headless.webPreviewUri,
     );
   }
 
@@ -1158,6 +1260,7 @@ base mixin WidgetPreviewSupport
           ownsDtdConnection: false,
           previewService: cached.previewService,
           scaffoldService: cached.scaffoldService,
+          webPreviewUri: cached.webPreviewUri,
         );
       }
       await _evictHeadlessSession(rootKey, cached);
@@ -1194,11 +1297,16 @@ base mixin WidgetPreviewSupport
         final scaffoldService =
             (info.result[_scaffoldServiceKey] as String?) ??
             _deriveScaffoldServiceName(previewService);
+        final webPreviewUri = switch (info.result[_webPreviewUriKey]) {
+          final String uri when uri.isNotEmpty => uri,
+          _ => null,
+        };
         return _ResolvedPreviewSession(
           dtd: dtd,
           ownsDtdConnection: ownsDtdConnection,
           previewService: previewService,
           scaffoldService: scaffoldService,
+          webPreviewUri: webPreviewUri,
         );
       } catch (e) {
         log(
@@ -1282,7 +1390,12 @@ base mixin WidgetPreviewSupport
       final stderrDone = Completer<void>();
       final startedCompleter =
           Completer<
-            ({Uri dtdUri, String? previewService, String? scaffoldService})
+            ({
+              Uri dtdUri,
+              String? previewService,
+              String? scaffoldService,
+              String? webPreviewUri,
+            })
           >();
       attempt.onCancel = () {
         if (!startedCompleter.isCompleted) {
@@ -1403,6 +1516,7 @@ base mixin WidgetPreviewSupport
 
       String previewService;
       String scaffoldService;
+      var webPreviewUri = started.webPreviewUri;
       if (started.previewService case final explicitPreviewService?) {
         previewService = explicitPreviewService;
         scaffoldService =
@@ -1420,6 +1534,7 @@ base mixin WidgetPreviewSupport
             started.scaffoldService ??
             discovered?.scaffoldService ??
             _deriveScaffoldServiceName(previewService);
+        webPreviewUri ??= discovered?.webPreviewUri;
       }
 
       final session = _HeadlessPreviewSession(
@@ -1429,6 +1544,7 @@ base mixin WidgetPreviewSupport
         process: process,
         scaffoldService: scaffoldService,
         toolPid: attempt.toolPid,
+        webPreviewUri: webPreviewUri,
       );
 
       if (_isShuttingDown || attempt.cancelled || exitedCode != null) {
@@ -1600,7 +1716,12 @@ base mixin WidgetPreviewSupport
     return null;
   }
 
-  static ({Uri dtdUri, String? previewService, String? scaffoldService})?
+  static ({
+    Uri dtdUri,
+    String? previewService,
+    String? scaffoldService,
+    String? webPreviewUri,
+  })?
   _tryParseStartedEvent(List<Map<String, Object?>> events) {
     for (final item in events) {
       if (item case {
@@ -1611,14 +1732,81 @@ base mixin WidgetPreviewSupport
         if (dtdUriString == null) continue;
         final dtdUri = Uri.tryParse(dtdUriString);
         if (dtdUri == null || !_isAllowedDtdUri(dtdUri)) continue;
+        final webPreviewUri = switch (params[_urlKey]) {
+          final String url when url.isNotEmpty => url,
+          _ => null,
+        };
         return (
           dtdUri: dtdUri,
           previewService: params[_previewServiceKey] as String?,
           scaffoldService: params[_scaffoldServiceKey] as String?,
+          webPreviewUri: webPreviewUri,
         );
       }
     }
     return null;
+  }
+
+  Future<void> _tryPopulateWebPreviewUri(
+    _ResolvedPreviewSession session,
+  ) async {
+    if (session.webPreviewUri != null || session.dtd.isClosed) return;
+    try {
+      final info = await session.dtd.call(
+        session.previewService,
+        _getServiceInfoMethod,
+      );
+      _updateWebPreviewUri(session, info.result);
+    } on RpcException {
+      // Best-effort metadata lookup; leave webPreviewUri unset if unavailable.
+    } catch (error) {
+      if (!_isDtdTransportFailure(error, session.dtd)) rethrow;
+      // Best-effort metadata lookup; leave webPreviewUri unset if unavailable.
+    }
+  }
+
+  static void _updateWebPreviewUri(
+    _ResolvedPreviewSession session,
+    Map<String, Object?> serviceInfo,
+  ) {
+    if (serviceInfo[_webPreviewUriKey] case final String uri
+        when uri.isNotEmpty) {
+      session.webPreviewUri = uri;
+      session.headlessSession?.webPreviewUri = uri;
+    }
+  }
+
+  static Map<String, String> _buildSidecarUriFields({
+    required String previewId,
+    required String root,
+    String? brightness,
+  }) => {
+    _sidecarUriKey: _buildSidecarUri(
+      authorityAndPath: _liveSidecarTarget,
+      brightness: brightness,
+      previewId: previewId,
+      root: root,
+    ),
+    _legacySidecarUriKey: _buildSidecarUri(
+      authorityAndPath: _legacySidecarTarget,
+      brightness: brightness,
+      previewId: previewId,
+      root: root,
+    ),
+  };
+
+  static String _buildSidecarUri({
+    required String authorityAndPath,
+    required String previewId,
+    required String root,
+    String? brightness,
+  }) {
+    final query = [
+      '${ParameterNames.root}=${Uri.encodeComponent(root)}',
+      '${ParameterNames.previewId}=${Uri.encodeComponent(previewId)}',
+      '${ParameterNames.brightness}=${Uri.encodeComponent(brightness ?? '')}',
+    ].join('&');
+    return 'sidecar://$authorityAndPath?$query';
   }
 
   static bool _isAllowedDtdUri(Uri uri) {
@@ -1747,6 +1935,7 @@ final class _ResolvedPreviewSession {
     required this.scaffoldService,
     this.headlessRootKey,
     this.headlessSession,
+    this.webPreviewUri,
   });
 
   final DartToolingDaemon dtd;
@@ -1755,6 +1944,7 @@ final class _ResolvedPreviewSession {
   final bool ownsDtdConnection;
   final String previewService;
   final String scaffoldService;
+  String? webPreviewUri;
 }
 
 final class _HeadlessPreviewSession {
@@ -1765,6 +1955,7 @@ final class _HeadlessPreviewSession {
     required this.process,
     required this.scaffoldService,
     this.toolPid,
+    this.webPreviewUri,
   });
 
   final DartToolingDaemon dtd;
@@ -1773,6 +1964,7 @@ final class _HeadlessPreviewSession {
   final Process process;
   final String scaffoldService;
   final int? toolPid;
+  String? webPreviewUri;
   bool disposed = false;
 }
 

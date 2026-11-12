@@ -157,7 +157,7 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
 
   <div id="stage" class="stage">
     <div id="loading-badge" class="loading-badge" hidden>Rendering...</div>
-    <div id="stage-message" class="stage-message">Waiting for widget preview result...</div>
+    <div id="stage-message" class="stage-message" hidden>Waiting for widget preview result...</div>
     <div id="image-wrap" hidden>
       <img id="preview-img" alt="Rendered widget preview">
       <div id="pin-marker" hidden>
@@ -186,7 +186,7 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
   'use strict';
 
   const PROTOCOL_VERSION = '2026-01-26';
-  const MAX_INLINE_HEIGHT_PX = 680;
+  const MAX_INLINE_HEIGHT_PX = 680, MAX_PREVIEW_IMAGE_HEIGHT_PX = 382, INITIAL_RESULT_FALLBACK_MS = 120;
   const VIEWPORT_PRESETS = {
     '375x667': {width: 375, height: 667},
     '768x1024': {width: 768, height: 1024},
@@ -222,42 +222,25 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
   const metaText = el('meta-text');
 
   const state = {
-    initialized: false,
-    hostCapabilities: {},
-    hostContext: {},
-    root: null,
-    sidecarRoot: null,
-    previewId: null,
-    previewName: null,
-    previews: [],
-    loadedPreviewsForRoot: null,
-    width: null,
-    height: null,
-    devicePixelRatio: null,
-    brightness: null,
-    textScaleFactor: null,
-    renderedWidth: null,
-    renderedHeight: null,
-    pixelRatio: 1,
-    imageBase64: null,
-    hasErrors: false,
-    diagnostics: [],
-    compileError: null,
-    diagnosticsExpanded: false,
-    webPreviewUri: null,
-    sidecarUri: null,
-    legacySidecarUri: null,
-    pin: null,
-    renderSeq: 0,
-    rendering: false,
-    toolResultReceived: false,
+    initialized: false, hostCapabilities: {}, hostContext: {},
+    root: null, sidecarRoot: null, previewId: null, previewName: null,
+    previews: [], loadedPreviewsForRoot: null,
+    width: null, height: null, devicePixelRatio: null, brightness: null, textScaleFactor: null,
+    renderedWidth: null, renderedHeight: null, pixelRatio: 1, imageBase64: null,
+    hasErrors: false, diagnostics: [], compileError: null, diagnosticsExpanded: false,
+    webPreviewUri: null, sidecarUri: null, legacySidecarUri: null, pin: null,
+    renderSeq: 0, rendering: false, toolResultReceived: false, sizeReportingReady: false,
+    imageDecodeSeq: 0, imageDecodePending: false, pendingSrc: null, lastCommittedSrc: null,
   };
 
-  let nextRequestId = 1;
+  let nextRequestId = 1, lastReportedWidth = 0, lastReportedHeight = 0, resizeRaf = 0, initialResultTimer = 0;
   const pendingRequests = new Map();
-  let lastReportedWidth = 0;
-  let lastReportedHeight = 0;
-  let resizeRaf = 0;
+
+  function clearInitialResultTimer() {
+    if (!initialResultTimer) return;
+    clearTimeout(initialResultTimer);
+    initialResultTimer = 0;
+  }
 
   function postToParent(payload) {
     if (window.parent && typeof window.parent.postMessage === 'function') {
@@ -291,9 +274,12 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
   }
 
   function reportSizeChanged() {
-    if (!state.initialized || resizeRaf) return;
+    if (!state.initialized || !state.sizeReportingReady || state.imageDecodePending || resizeRaf) {
+      return;
+    }
     resizeRaf = requestAnimationFrame(() => {
       resizeRaf = 0;
+      if (!state.initialized || !state.sizeReportingReady || state.imageDecodePending) return;
       const rect = appRoot.getBoundingClientRect();
       const width = Math.ceil(window.innerWidth || rect.width);
       const height = Math.min(Math.ceil(rect.height), MAX_INLINE_HEIGHT_PX);
@@ -505,16 +491,69 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
     reportSizeChanged();
   }
 
+  function applyPreviewImageDimensions(width, height) {
+    if (typeof width === 'number' && width > 0 && typeof height === 'number' && height > 0) {
+      const w = Math.round(width), h = Math.round(height);
+      const fittedW = Math.max(1, Math.round(w * Math.min(1, MAX_PREVIEW_IMAGE_HEIGHT_PX / h)));
+      const ratio = w + ' / ' + h;
+      previewImg.width = w;
+      previewImg.height = h;
+      previewImg.style.aspectRatio = ratio;
+      imageWrap.style.width = 'min(100%, ' + fittedW + 'px)';
+      imageWrap.style.aspectRatio = ratio;
+    } else {
+      previewImg.removeAttribute('width');
+      previewImg.removeAttribute('height');
+      previewImg.style.removeProperty('aspect-ratio');
+      imageWrap.style.removeProperty('width');
+      imageWrap.style.removeProperty('aspect-ratio');
+    }
+  }
+
+  async function swapPreviewImage(nextSrc) {
+    const seq = ++state.imageDecodeSeq;
+    state.imageDecodePending = true;
+    state.pendingSrc = nextSrc;
+    if (!state.lastCommittedSrc) applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
+    const img = new Image();
+    img.src = nextSrc;
+    // Decode errors fall back to previewImg's 'error' listener after src assignment.
+    if (typeof img.decode === 'function') await img.decode().catch(() => {});
+    if (seq !== state.imageDecodeSeq) return;
+    state.imageDecodePending = false;
+    state.pendingSrc = null;
+    if (!state.imageBase64) return;
+    applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
+    previewImg.src = nextSrc;
+    state.lastCommittedSrc = nextSrc;
+    state.sizeReportingReady = true;
+    reportSizeChanged();
+  }
+
   function renderStage() {
     loadingBadge.hidden = !state.rendering;
 
     if (state.imageBase64) {
       stageMessage.hidden = true;
       imageWrap.hidden = false;
-      previewImg.src = 'data:image/png;base64,' + state.imageBase64;
+      const nextSrc = 'data:image/png;base64,' + state.imageBase64;
+      if (state.lastCommittedSrc !== nextSrc || previewImg.getAttribute('src') !== nextSrc) {
+        if (state.pendingSrc !== nextSrc) swapPreviewImage(nextSrc);
+      } else {
+        applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
+        state.sizeReportingReady = true;
+      }
     } else {
+      state.imageDecodeSeq++;
+      state.imageDecodePending = false;
+      state.pendingSrc = null;
+      state.lastCommittedSrc = null;
+      previewImg.removeAttribute('src');
+      applyPreviewImageDimensions(null, null);
       imageWrap.hidden = true;
-      stageMessage.hidden = false;
+      const showPlaceholder =
+        state.toolResultReceived || state.rendering || Boolean(state.compileError) || state.sizeReportingReady;
+      stageMessage.hidden = !showPlaceholder;
       if (state.compileError) {
         stageMessage.className = 'stage-message error';
         stageMessage.textContent = state.compileError;
@@ -524,12 +563,13 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
       } else if (state.toolResultReceived) {
         stageMessage.className = 'stage-message';
         stageMessage.textContent = 'No image returned for this preview render.';
-      } else {
+      } else if (showPlaceholder) {
         stageMessage.className = 'stage-message';
         stageMessage.textContent = state.rendering
           ? 'Rendering widget preview...'
           : 'Waiting for widget preview result...';
       }
+      if (showPlaceholder) state.sizeReportingReady = true;
     }
 
     if (state.pin && state.imageBase64) {
@@ -676,6 +716,7 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
 
   function applyToolResult(result) {
     if (!result || typeof result !== 'object') return;
+    clearInitialResultTimer();
     state.toolResultReceived = true;
     const sc = result.structuredContent && typeof result.structuredContent === 'object'
       ? result.structuredContent
@@ -911,6 +952,17 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
     renderDiagnostics();
   });
 
+  previewImg.addEventListener('load', reportSizeChanged);
+  previewImg.addEventListener('error', () => {
+    if (!state.imageBase64) return;
+    imageWrap.hidden = true;
+    stageMessage.hidden = false;
+    stageMessage.className = 'stage-message error';
+    stageMessage.textContent = 'Failed to decode widget preview image.';
+    state.sizeReportingReady = true;
+    reportSizeChanged();
+  });
+
   previewImg.addEventListener('click', (event) => {
     const rect = previewImg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -1062,6 +1114,7 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
           sendResponse(msg.id, {});
           break;
         case 'ui/resource-teardown':
+          clearInitialResultTimer();
           resizeObserver.disconnect();
           if (resizeRaf) {
             cancelAnimationFrame(resizeRaf);
@@ -1087,6 +1140,8 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
         applyToolResult(msg.params);
         break;
       case 'ui/notifications/tool-cancelled':
+        clearInitialResultTimer();
+        state.sizeReportingReady = true;
         state.rendering = false;
         syncControlsFromState();
         renderStage();
@@ -1112,11 +1167,26 @@ const widgetPreviewViewerHtml = r'''<!DOCTYPE html>
       state.initialized = true;
       sendNotification('ui/notifications/initialized', {});
       updateCapabilityUI();
-      reportSizeChanged();
       setStatus(state.toolResultReceived ? statusText.textContent : 'Ready.');
+      if (state.toolResultReceived || state.sizeReportingReady) {
+        reportSizeChanged();
+      } else {
+        clearInitialResultTimer();
+        initialResultTimer = setTimeout(() => {
+          initialResultTimer = 0;
+          if (!state.toolResultReceived) {
+            state.sizeReportingReady = true;
+            renderStage();
+            reportSizeChanged();
+          }
+        }, INITIAL_RESULT_FALLBACK_MS);
+      }
       maybeLoadPreviewList();
     } catch (err) {
+      state.sizeReportingReady = true;
+      renderStage();
       setStatus('Initialization failed: ' + (err?.message || String(err)), true);
+      reportSizeChanged();
     }
   }
 

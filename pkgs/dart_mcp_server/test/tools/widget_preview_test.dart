@@ -2360,6 +2360,12 @@ Found 2 Dart Tooling Daemon instance(s):
           contains('--font-sans'),
           contains('ResizeObserver'),
           contains('680'),
+          contains(
+            '<div id="stage-message" class="stage-message" hidden>'
+            'Waiting for widget preview result...</div>',
+          ),
+          contains('img.decode()'),
+          contains("previewImg.addEventListener('load', reportSizeChanged)"),
           contains('Interact Live (60fps)'),
           contains('Attach to Prompt'),
           contains('Ask Agent'),

@@ -39,13 +39,18 @@ import 'widget_preview_viewer_html.dart';
 /// Signature for connecting to a Dart Tooling Daemon WebSocket [uri].
 typedef DtdConnector = Future<DartToolingDaemon> Function(Uri uri);
 
+const _allPreviewsWildcard = '*';
 const _brightnessDark = 'dark';
 const _brightnessLight = 'light';
+const _buildPhase = 'build';
+const _capturePhase = 'capture';
 const _capturePreviewMethod = 'capturePreview';
+const _captureSkippedKey = 'captureSkipped';
 const _compileErrorKey = 'compileError';
 const _compileErrorKind = 'compile_error';
 const _compilePhase = 'compile';
 const _compileSuccessKey = 'compileSuccess';
+const _defaultGalleryCaptureTimeout = Duration(seconds: 45);
 const _defaultHeadlessStartupTimeout = Duration(seconds: 90);
 const _defaultScaffoldConnectTimeout = Duration(
   milliseconds: _defaultSyncTimeoutMs,
@@ -55,12 +60,14 @@ const _defaultStdioDrainTimeout = Duration(milliseconds: 250);
 const _defaultSyncTimeoutMs = 30_000;
 const _diagnosticsKey = 'diagnostics';
 const _dtdUriKey = 'dtdUri';
+const _errorCountKey = 'errorCount';
 const _errorMessageKey = 'errorMessage';
 const _errorPreviewCountKey = 'errorPreviewCount';
 const _eventKey = 'event';
 const _fileScheme = 'file';
 const _flutterBatExecutable = 'flutter.bat';
 const _flutterExecutable = 'flutter';
+const _functionNameKey = 'functionName';
 const _getServiceInfoMethod = 'getServiceInfo';
 const _groupKey = 'group';
 const _hasErrorKey = 'hasError';
@@ -68,7 +75,10 @@ const _hasErrorsKey = 'hasErrors';
 const _headlessFlag = '--headless';
 const _idKey = 'id';
 const _imageBase64Key = 'imageBase64';
+const _imageDeferredKey = 'imageDeferred';
+const _isGalleryKey = 'isGallery';
 const _kindKey = 'kind';
+const _layoutPhase = 'layout';
 const _legacySidecarTarget = 'flutter_widget_preview/live';
 const _legacySidecarUriKey = 'legacySidecarUri';
 const _lenientUtf8Decoder = Utf8Decoder(allowMalformed: true);
@@ -77,7 +87,9 @@ const _listPreviewsMethod = 'listPreviews';
 const _liveSidecarTarget = 'flutter-widget-preview-live/live/live';
 const _machineFlag = '--machine';
 const _maxCollectedLogLines = 500;
+const _maxInlineGalleryImageChars = 650_000;
 const _mcpAppMimeType = 'text/html;profile=mcp-app';
+const _minRemainingGalleryImageBudget = 8_192;
 const _paramsKey = 'params';
 const _phaseKey = 'phase';
 const _pixelRatioKey = 'pixelRatio';
@@ -90,6 +102,7 @@ const _projectRootKey = 'projectRoot';
 const _renderedHeightKey = 'renderedHeight';
 const _renderedWidthKey = 'renderedWidth';
 const _resourceUriKey = 'resourceUri';
+const _rpcErrorKind = 'rpc_error';
 const _scaffoldConnectedEvent = 'Connected';
 const _scaffoldConnectedKey = 'scaffoldConnected';
 const _scaffoldServiceKey = 'scaffoldService';
@@ -105,6 +118,7 @@ const _taskkillPidFlag = '/PID';
 const _taskkillTreeFlag = '/T';
 const _timeoutMsKey = 'timeoutMs';
 const _toolingDaemonCommand = 'tooling-daemon';
+const _totalCountKey = 'totalCount';
 const _uiMetaKey = 'ui';
 const _uriKey = 'uri';
 const _urlKey = 'url';
@@ -145,6 +159,11 @@ base mixin WidgetPreviewSupport
   /// testing.
   @visibleForTesting
   bool isWindows = Platform.isWindows;
+
+  /// Maximum total duration to spend sequentially capturing gallery previews
+  /// before deferring remaining thumbnails to the MCP App viewer.
+  @visibleForTesting
+  Duration galleryCaptureTimeout = _defaultGalleryCaptureTimeout;
 
   /// Maximum duration to wait for `flutter widget-preview start --headless` to
   /// emit `widget_preview.started`.
@@ -233,14 +252,15 @@ base mixin WidgetPreviewSupport
   )..categories = [FeatureCategory.flutter];
 
   /// Tool to render a Flutter `@Preview` off-screen and capture diagnostics and
-  /// a PNG snapshot.
+  /// a PNG snapshot, or render all previews in an interactive gallery.
   @visibleForTesting
   static final renderWidgetPreviewTool = Tool(
     name: ToolNames.renderWidgetPreview.name,
     description:
-        'Renders a Flutter widget preview by ID or unique preview name, '
-        'returning structured build/layout/paint diagnostics and a PNG '
-        'snapshot.',
+        'Renders a Flutter widget preview by ID or unique preview name, or '
+        'renders all previews in the project in an interactive gallery view '
+        'when `previewId` is omitted or set to "*". Returns structured '
+        'build/layout/paint diagnostics and PNG snapshots.',
     annotations: ToolAnnotations(
       title: 'Render widget preview',
       readOnlyHint: true,
@@ -253,9 +273,11 @@ base mixin WidgetPreviewSupport
         ParameterNames.root: rootSchema,
         ParameterNames.previewId: Schema.string(
           description:
-              'Canonical preview ID (e.g. "package:my_app/card.dart::cardPreview" '
-              'or "package:my_app/card.dart::cardPreviews#0") or a unique '
-              'preview name.',
+              'Optional canonical preview ID (e.g. '
+              '"package:my_app/card.dart::cardPreview" or '
+              '"package:my_app/card.dart::cardPreviews#0"), unique preview '
+              'name, or "*". Omit or pass "*" to render all previews in the '
+              'project in an interactive gallery view.',
         ),
         ParameterNames.width: Schema.num(
           description: 'Optional logical viewport width override.',
@@ -289,7 +311,7 @@ base mixin WidgetPreviewSupport
               'rendering. Defaults to true.',
         ),
       },
-      required: [ParameterNames.root, ParameterNames.previewId],
+      required: [ParameterNames.root],
       additionalProperties: false,
     ),
   )..categories = [FeatureCategory.flutter];
@@ -314,15 +336,19 @@ base mixin WidgetPreviewSupport
   )..categories = [FeatureCategory.flutter];
 
   Future<CallToolResult> _listWidgetPreviews(CallToolRequest request) async {
-    final (:normalizedRoot, rootUri: _, :errorResult) =
-        await _validateAndNormalizeRoot(request.arguments);
-    if (errorResult != null) return errorResult;
+    final String normalizedRoot;
+    switch (await _validateAndNormalizeRoot(request.arguments)) {
+      case _InvalidRootResult(errorResult: final errorResult):
+        return errorResult;
+      case _ValidRootResult(normalizedRoot: final resolvedRoot):
+        normalizedRoot = resolvedRoot;
+    }
 
     final args = request.arguments ?? const <String, Object?>{};
     final rawFileUri = args[ParameterNames.fileUri] as String?;
     final resolvedFileUri = _normalizeOptionalFileUri(
       rawFileUri,
-      normalizedRoot: normalizedRoot!,
+      normalizedRoot: normalizedRoot,
     );
     final sync = args[ParameterNames.sync] as bool? ?? true;
 
@@ -338,14 +364,7 @@ base mixin WidgetPreviewSupport
         },
       );
 
-      final rawPreviews = response.result[_previewsKey];
-      final previews = switch (rawPreviews) {
-        final List<Object?> items => [
-          for (final item in items)
-            if (item is Map<String, Object?>) item,
-        ],
-        _ => <Map<String, Object?>>[],
-      };
+      final previews = _extractMapList(response.result[_previewsKey]);
 
       final text = _formatPreviewListText(previews);
       return CallToolResult(
@@ -383,12 +402,27 @@ base mixin WidgetPreviewSupport
   );
 
   Future<CallToolResult> _renderWidgetPreview(CallToolRequest request) async {
-    final (:normalizedRoot, :rootUri, :errorResult) =
-        await _validateAndNormalizeRoot(request.arguments);
-    if (errorResult != null) return errorResult;
+    final String normalizedRoot;
+    final String rootUri;
+    switch (await _validateAndNormalizeRoot(request.arguments)) {
+      case _InvalidRootResult(errorResult: final errorResult):
+        return errorResult;
+      case _ValidRootResult(
+        normalizedRoot: final resolvedRoot,
+        rootUri: final resolvedUri,
+      ):
+        normalizedRoot = resolvedRoot;
+        rootUri = resolvedUri;
+    }
 
-    final args = request.arguments!;
-    final previewId = args[ParameterNames.previewId] as String;
+    final args = request.arguments ?? const <String, Object?>{};
+    final rawPreviewId = args[ParameterNames.previewId] as String?;
+    final trimmedPreviewId = rawPreviewId?.trim();
+    final isGallery =
+        trimmedPreviewId == null ||
+        trimmedPreviewId.isEmpty ||
+        trimmedPreviewId == _allPreviewsWildcard;
+    final targetPreviewId = isGallery ? _allPreviewsWildcard : rawPreviewId!;
     final width = (args[ParameterNames.width] as num?)?.toDouble();
     final height = (args[ParameterNames.height] as num?)?.toDouble();
     final devicePixelRatio = (args[ParameterNames.devicePixelRatio] as num?)
@@ -401,7 +435,7 @@ base mixin WidgetPreviewSupport
 
     _ResolvedPreviewSession? session;
     try {
-      session = await _resolvePreviewSession(normalizedRoot!);
+      session = await _resolvePreviewSession(normalizedRoot);
       if (sync) {
         final syncResponse = await _callPreviewService(
           session,
@@ -417,8 +451,12 @@ base mixin WidgetPreviewSupport
             isError: true,
             content: [Content.text(text: compileError)],
             structuredContent: {
-              ParameterNames.root: rootUri!,
-              ParameterNames.previewId: previewId,
+              ParameterNames.root: rootUri,
+              ParameterNames.previewId: targetPreviewId,
+              if (isGallery) _isGalleryKey: true,
+              ParameterNames.width: ?(isGallery ? width : null),
+              ParameterNames.height: ?(isGallery ? height : null),
+              _pixelRatioKey: ?(isGallery ? devicePixelRatio : null),
               ParameterNames.brightness: ?brightness,
               ParameterNames.textScaleFactor: ?textScaleFactor,
               _compileSuccessKey: false,
@@ -437,12 +475,30 @@ base mixin WidgetPreviewSupport
               _webPreviewUriKey: ?session.webPreviewUri,
               ..._buildSidecarUriFields(
                 brightness: brightness,
-                previewId: previewId,
+                previewId: targetPreviewId,
                 root: normalizedRoot,
               ),
             },
           )..failureReason = CallToolFailureReason.wrappedServiceIssue;
         }
+      }
+
+      if (isGallery) {
+        return await _renderWidgetPreviewGallery(
+          brightness: brightness,
+          devicePixelRatio: devicePixelRatio,
+          height: height,
+          includeImage: includeImage,
+          normalizedRoot: normalizedRoot,
+          rootUri: rootUri,
+          session: session,
+          sync: sync,
+          textScaleFactor: textScaleFactor,
+          width: width,
+        );
+      }
+
+      if (sync) {
         if (!await _isCapturePreviewRegistered(session)) {
           await _ensureScaffoldConnected(session);
         }
@@ -454,7 +510,7 @@ base mixin WidgetPreviewSupport
         session,
         _capturePreviewMethod,
         params: {
-          ParameterNames.previewId: previewId,
+          ParameterNames.previewId: targetPreviewId,
           ParameterNames.width: ?width,
           ParameterNames.height: ?height,
           _pixelRatioKey: ?devicePixelRatio,
@@ -467,7 +523,7 @@ base mixin WidgetPreviewSupport
 
       final result = captureResponse.result;
       final resolvedPreviewId =
-          (result[ParameterNames.previewId] as String?) ?? previewId;
+          (result[ParameterNames.previewId] as String?) ?? targetPreviewId;
       final name = result[ParameterNames.name] as String?;
       final renderedWidth = (result[_renderedWidthKey] as num?)?.toDouble();
       final renderedHeight = (result[_renderedHeightKey] as num?)?.toDouble();
@@ -483,13 +539,7 @@ base mixin WidgetPreviewSupport
           includeImage && cleanBase64 != null && cleanBase64.isNotEmpty
           ? cleanBase64
           : null;
-      final diagnostics = switch (result[_diagnosticsKey]) {
-        final List<Object?> items => [
-          for (final item in items)
-            if (item is Map<String, Object?>) item,
-        ],
-        _ => <Map<String, Object?>>[],
-      };
+      final diagnostics = _extractMapList(result[_diagnosticsKey]);
       final hasErrors =
           (result[_hasErrorsKey] as bool?) ?? diagnostics.isNotEmpty;
 
@@ -513,7 +563,7 @@ base mixin WidgetPreviewSupport
         content: content,
         isError: hasErrors,
         structuredContent: {
-          ParameterNames.root: rootUri!,
+          ParameterNames.root: rootUri,
           ParameterNames.previewId: resolvedPreviewId,
           ParameterNames.name: ?name,
           _renderedWidthKey: ?renderedWidth,
@@ -540,7 +590,9 @@ base mixin WidgetPreviewSupport
       log(LoggingLevel.error, 'Error rendering widget preview: $e\n$s');
       return _errorResultFromException(
         e,
-        context: 'Failed to render widget preview "$previewId"',
+        context: isGallery
+            ? 'Failed to render widget preview gallery'
+            : 'Failed to render widget preview "$targetPreviewId"',
       );
     } finally {
       if (session != null && session.ownsDtdConnection) {
@@ -551,12 +603,280 @@ base mixin WidgetPreviewSupport
     }
   }
 
-  Future<CallToolResult> _stopWidgetPreview(CallToolRequest request) async {
-    final (:normalizedRoot, rootUri: _, :errorResult) =
-        await _validateAndNormalizeRoot(request.arguments);
-    if (errorResult != null) return errorResult;
+  Future<CallToolResult> _renderWidgetPreviewGallery({
+    required String? brightness,
+    required double? devicePixelRatio,
+    required double? height,
+    required bool includeImage,
+    required String normalizedRoot,
+    required String rootUri,
+    required _ResolvedPreviewSession session,
+    required bool sync,
+    required double? textScaleFactor,
+    required double? width,
+  }) async {
+    final listResponse = await _callPreviewService(
+      session,
+      _listPreviewsMethod,
+      params: {ParameterNames.sync: false},
+    );
+    final previews = _extractMapList(listResponse.result[_previewsKey]);
+    final hasCapturablePreviews = previews.any(
+      (entry) => entry[_hasErrorKey] != true,
+    );
+    if (hasCapturablePreviews) {
+      if (sync) {
+        if (!await _isCapturePreviewRegistered(session)) {
+          await _ensureScaffoldConnected(session);
+        }
+      } else {
+        await _ensureScaffoldConnected(session);
+      }
+    }
 
-    final rootKey = _rootCacheKey(normalizedRoot!);
+    final galleryItems = <Map<String, Object?>>[];
+    final galleryStopwatch = Stopwatch()..start();
+    var errorCount = 0;
+    var deferredCount = 0;
+    var skippedCount = 0;
+    var totalInlineImageChars = 0;
+    var imageBudgetExhausted = false;
+    var hasRpcError = false;
+
+    for (final entry in previews) {
+      final entryId =
+          (entry[_idKey] as String?) ??
+          (entry[ParameterNames.previewId] as String?) ??
+          '';
+      final entryName = entry[ParameterNames.name] as String?;
+      final group = entry[_groupKey] as String?;
+      final functionName = entry[_functionNameKey] as String?;
+      final entryWidth = (entry[ParameterNames.width] as num?)?.toDouble();
+      final entryHeight = (entry[ParameterNames.height] as num?)?.toDouble();
+
+      if (entry[_hasErrorKey] == true) {
+        errorCount++;
+        final errorMessage =
+            (entry[_errorMessageKey] as String?) ??
+            'Preview has a compile error.';
+        galleryItems.add(
+          _buildGalleryErrorItem(
+            errorMessage: errorMessage,
+            functionName: functionName,
+            group: group,
+            hasCompileError: true,
+            height: entryHeight,
+            id: entryId,
+            kind: _compileErrorKind,
+            name: entryName,
+            phase: _compilePhase,
+            summary: errorMessage,
+            width: entryWidth,
+          ),
+        );
+        continue;
+      }
+
+      if (entryId.isEmpty) {
+        errorCount++;
+        hasRpcError = true;
+        const missingIdSummary = 'Preview entry is missing an ID.';
+        galleryItems.add(
+          _buildGalleryErrorItem(
+            functionName: functionName,
+            group: group,
+            id: '',
+            kind: _rpcErrorKind,
+            name: entryName,
+            phase: _capturePhase,
+            summary: missingIdSummary,
+          ),
+        );
+        continue;
+      }
+
+      if (galleryStopwatch.elapsed >= galleryCaptureTimeout) {
+        skippedCount++;
+        if (includeImage) {
+          deferredCount++;
+        }
+        galleryItems.add({
+          _idKey: entryId,
+          ParameterNames.previewId: entryId,
+          ParameterNames.name: ?entryName,
+          _groupKey: ?group,
+          _functionNameKey: ?functionName,
+          ParameterNames.width: ?entryWidth,
+          ParameterNames.height: ?entryHeight,
+          _captureSkippedKey: true,
+          if (includeImage) _imageDeferredKey: true,
+          _hasErrorsKey: false,
+          _diagnosticsKey: const <Map<String, Object?>>[],
+        });
+        continue;
+      }
+
+      try {
+        final shouldRequestImage = includeImage && !imageBudgetExhausted;
+        final captureResponse = await _callScaffoldService(
+          session,
+          _capturePreviewMethod,
+          params: {
+            ParameterNames.previewId: entryId,
+            ParameterNames.width: ?width,
+            ParameterNames.height: ?height,
+            _pixelRatioKey: ?devicePixelRatio,
+            ParameterNames.brightness: ?brightness,
+            ParameterNames.textScaleFactor: ?textScaleFactor,
+            ParameterNames.includeImage: shouldRequestImage,
+          },
+        );
+        final result = captureResponse.result;
+        final resolvedPreviewId =
+            (result[ParameterNames.previewId] as String?) ?? entryId;
+        final name = (result[ParameterNames.name] as String?) ?? entryName;
+        final renderedWidth = (result[_renderedWidthKey] as num?)?.toDouble();
+        final renderedHeight = (result[_renderedHeightKey] as num?)?.toDouble();
+        final pixelRatio = (result[_pixelRatioKey] as num?)?.toDouble();
+        final resolvedBrightness =
+            (result[ParameterNames.brightness] as String?) ??
+            brightness ??
+            (entry[ParameterNames.brightness] as String?);
+        final resolvedTextScaleFactor =
+            (result[ParameterNames.textScaleFactor] as num?)?.toDouble() ??
+            textScaleFactor ??
+            (entry[ParameterNames.textScaleFactor] as num?)?.toDouble();
+        final diagnostics = _extractMapList(result[_diagnosticsKey]);
+        final itemHasErrors =
+            (result[_hasErrorsKey] as bool?) ?? diagnostics.isNotEmpty;
+        if (itemHasErrors) {
+          errorCount++;
+        }
+
+        String? inlineImageBase64;
+        var imageDeferred = false;
+        if (shouldRequestImage) {
+          final cleanBase64 = _stripDataUriPrefix(
+            result[_imageBase64Key] as String?,
+          );
+          if (cleanBase64 != null && cleanBase64.isNotEmpty) {
+            if (totalInlineImageChars + cleanBase64.length <=
+                _maxInlineGalleryImageChars) {
+              inlineImageBase64 = cleanBase64;
+              totalInlineImageChars += cleanBase64.length;
+              if (_maxInlineGalleryImageChars - totalInlineImageChars <
+                  _minRemainingGalleryImageBudget) {
+                imageBudgetExhausted = true;
+              }
+            } else {
+              imageDeferred = true;
+              deferredCount++;
+              imageBudgetExhausted = true;
+            }
+          }
+        } else if (includeImage &&
+            (renderedWidth ?? 0) > 0 &&
+            (renderedHeight ?? 0) > 0 &&
+            !_hasBlockingBuildOrLayoutError(diagnostics)) {
+          imageDeferred = true;
+          deferredCount++;
+        }
+
+        galleryItems.add({
+          _idKey: resolvedPreviewId,
+          ParameterNames.previewId: resolvedPreviewId,
+          ParameterNames.name: ?name,
+          _groupKey: ?group,
+          _functionNameKey: ?functionName,
+          _renderedWidthKey: ?renderedWidth,
+          _renderedHeightKey: ?renderedHeight,
+          _pixelRatioKey: ?pixelRatio,
+          ParameterNames.brightness: ?resolvedBrightness,
+          ParameterNames.textScaleFactor: ?resolvedTextScaleFactor,
+          _imageBase64Key: ?inlineImageBase64,
+          if (imageDeferred) _imageDeferredKey: true,
+          _hasErrorsKey: itemHasErrors,
+          _diagnosticsKey: diagnostics,
+        });
+      } catch (error) {
+        if (_isDtdTransportFailure(error, session.dtd) ||
+            (error is RpcException &&
+                (error.code == RpcErrorCodes.kServiceDisappeared ||
+                    error.code == RpcErrorCodes.kConnectionFailed))) {
+          rethrow;
+        }
+        errorCount++;
+        hasRpcError = true;
+        final summary = switch (error) {
+          final RpcException rpcError =>
+            'RPC error (${rpcError.code}): ${rpcError.message}',
+          _ => '$error',
+        };
+        galleryItems.add(
+          _buildGalleryErrorItem(
+            functionName: functionName,
+            group: group,
+            height: entryHeight,
+            id: entryId,
+            kind: _rpcErrorKind,
+            name: entryName,
+            phase: _capturePhase,
+            summary: summary,
+            width: entryWidth,
+          ),
+        );
+      }
+    }
+
+    await _tryPopulateWebPreviewUri(session);
+    final hasErrors = errorCount > 0;
+    final summaryText = _formatGallerySummaryText(
+      deferredCount: deferredCount,
+      errorCount: errorCount,
+      items: galleryItems,
+      skippedCount: skippedCount,
+    );
+
+    final toolResult = CallToolResult(
+      content: [Content.text(text: summaryText)],
+      isError: hasErrors,
+      structuredContent: {
+        ParameterNames.root: rootUri,
+        ParameterNames.previewId: _allPreviewsWildcard,
+        _isGalleryKey: true,
+        _totalCountKey: galleryItems.length,
+        _errorCountKey: errorCount,
+        ParameterNames.width: ?width,
+        ParameterNames.height: ?height,
+        _pixelRatioKey: ?devicePixelRatio,
+        ParameterNames.brightness: ?brightness,
+        ParameterNames.textScaleFactor: ?textScaleFactor,
+        _hasErrorsKey: hasErrors,
+        _previewsKey: galleryItems,
+        _webPreviewUriKey: ?session.webPreviewUri,
+        ..._buildSidecarUriFields(
+          brightness: brightness,
+          previewId: _allPreviewsWildcard,
+          root: normalizedRoot,
+        ),
+      },
+    );
+    if (hasRpcError) {
+      toolResult.failureReason = CallToolFailureReason.wrappedServiceIssue;
+    }
+    return toolResult;
+  }
+
+  Future<CallToolResult> _stopWidgetPreview(CallToolRequest request) async {
+    final String normalizedRoot;
+    switch (await _validateAndNormalizeRoot(request.arguments)) {
+      case _InvalidRootResult(errorResult: final errorResult):
+        return errorResult;
+      case _ValidRootResult(normalizedRoot: final resolvedRoot):
+        normalizedRoot = resolvedRoot;
+    }
+
+    final rootKey = _rootCacheKey(normalizedRoot);
     final session = _headlessSessions.remove(rootKey);
     if (session != null) {
       final reportedPid = session.toolPid ?? session.process.pid;
@@ -890,16 +1210,13 @@ base mixin WidgetPreviewSupport
     }
   }
 
-  Future<
-    ({String? normalizedRoot, String? rootUri, CallToolResult? errorResult})
-  >
-  _validateAndNormalizeRoot(Map<String, Object?>? arguments) async {
+  Future<_RootValidationResult> _validateAndNormalizeRoot(
+    Map<String, Object?>? arguments,
+  ) async {
     final rawRoot = arguments?[ParameterNames.root];
     if (rawRoot != null && rawRoot is! String) {
-      return (
-        normalizedRoot: null,
-        rootUri: null,
-        errorResult: CallToolResult(
+      return _InvalidRootResult(
+        CallToolResult(
           content: [
             TextContent(
               text: 'Invalid root configuration: `root` must be a string URI.',
@@ -910,10 +1227,8 @@ base mixin WidgetPreviewSupport
       );
     }
     if (rawRoot is String && rawRoot.contains('\x00')) {
-      return (
-        normalizedRoot: null,
-        rootUri: null,
-        errorResult: CallToolResult(
+      return _InvalidRootResult(
+        CallToolResult(
           content: [
             TextContent(
               text: 'Invalid root: NUL characters are not permitted.',
@@ -928,10 +1243,8 @@ base mixin WidgetPreviewSupport
     try {
       currentKnownRoots = await roots;
     } catch (e) {
-      return (
-        normalizedRoot: null,
-        rootUri: null,
-        errorResult: CallToolResult(
+      return _InvalidRootResult(
+        CallToolResult(
           content: [TextContent(text: 'Failed to retrieve project roots: $e')],
           isError: true,
         )..failureReason = CallToolFailureReason.unhandledError,
@@ -942,10 +1255,8 @@ base mixin WidgetPreviewSupport
     if (rawRoot is String) {
       final parsedRootUri = Uri.tryParse(rawRoot);
       if (parsedRootUri == null) {
-        return (
-          normalizedRoot: null,
-          rootUri: null,
-          errorResult: CallToolResult(
+        return _InvalidRootResult(
+          CallToolResult(
             content: [TextContent(text: 'Invalid root URI: $rawRoot')],
             isError: true,
           )..failureReason = CallToolFailureReason.invalidRootPath,
@@ -957,10 +1268,8 @@ base mixin WidgetPreviewSupport
                 isWindowsStyle: isWindowsStyle,
               ) ==
               null) {
-        return (
-          normalizedRoot: null,
-          rootUri: null,
-          errorResult: CallToolResult(
+        return _InvalidRootResult(
+          CallToolResult(
             content: [
               TextContent(
                 text:
@@ -981,7 +1290,7 @@ base mixin WidgetPreviewSupport
         knownRoots: currentKnownRoots,
       );
       if (validation.errorResult case final error?) {
-        return (normalizedRoot: null, rootUri: null, errorResult: error);
+        return _InvalidRootResult(error);
       }
       final root = validation.root!;
       final parsedValidatedUri = Uri.tryParse(root.uri);
@@ -992,10 +1301,8 @@ base mixin WidgetPreviewSupport
               isWindowsStyle: isWindowsStyle,
             );
       if (convertedPath == null) {
-        return (
-          normalizedRoot: null,
-          rootUri: null,
-          errorResult: CallToolResult(
+        return _InvalidRootResult(
+          CallToolResult(
             content: [TextContent(text: 'Invalid root URI: ${root.uri}')],
             isError: true,
           )..failureReason = CallToolFailureReason.invalidRootPath,
@@ -1027,10 +1334,8 @@ base mixin WidgetPreviewSupport
         }
       }
       if (!withinApprovedRoot) {
-        return (
-          normalizedRoot: null,
-          rootUri: null,
-          errorResult: CallToolResult(
+        return _InvalidRootResult(
+          CallToolResult(
             content: [
               TextContent(
                 text:
@@ -1043,16 +1348,13 @@ base mixin WidgetPreviewSupport
           )..failureReason = CallToolFailureReason.invalidRootPath,
         );
       }
-      return (
+      return _ValidRootResult(
         normalizedRoot: _normalizeProjectRoot(rawPath),
         rootUri: root.uri,
-        errorResult: null,
       );
     } on FormatException catch (e) {
-      return (
-        normalizedRoot: null,
-        rootUri: null,
-        errorResult: CallToolResult(
+      return _InvalidRootResult(
+        CallToolResult(
           content: [TextContent(text: 'Invalid root URI "$rawRoot": $e')],
           isError: true,
         )..failureReason = CallToolFailureReason.invalidRootPath,
@@ -1849,6 +2151,111 @@ base mixin WidgetPreviewSupport
     return imageBase64;
   }
 
+  static bool _hasBlockingBuildOrLayoutError(
+    List<Map<String, Object?>> diagnostics,
+  ) => diagnostics.any((diagnostic) {
+    final phase = diagnostic[_phaseKey];
+    return phase == _buildPhase || phase == _layoutPhase;
+  });
+
+  static Map<String, Object?> _buildGalleryErrorItem({
+    required String id,
+    required String kind,
+    required String phase,
+    required String summary,
+    String? errorMessage,
+    String? functionName,
+    String? group,
+    bool hasCompileError = false,
+    double? height,
+    String? name,
+    double? width,
+  }) => {
+    if (id.isNotEmpty) _idKey: id,
+    ParameterNames.previewId: id,
+    ParameterNames.name: ?name,
+    _groupKey: ?group,
+    _functionNameKey: ?functionName,
+    ParameterNames.width: ?width,
+    ParameterNames.height: ?height,
+    if (hasCompileError) _hasErrorKey: true,
+    _errorMessageKey: ?errorMessage,
+    _hasErrorsKey: true,
+    _diagnosticsKey: <Map<String, Object?>>[
+      {_phaseKey: phase, _kindKey: kind, _summaryKey: summary},
+    ],
+  };
+
+  static List<Map<String, Object?>> _extractMapList(Object? rawList) =>
+      switch (rawList) {
+        final List<Object?> items => [
+          for (final item in items)
+            if (item is Map<String, Object?>) item,
+        ],
+        _ => <Map<String, Object?>>[],
+      };
+
+  static String _formatGallerySummaryText({
+    required int deferredCount,
+    required int errorCount,
+    required List<Map<String, Object?>> items,
+    required int skippedCount,
+  }) {
+    if (items.isEmpty) {
+      return 'No widget previews found.';
+    }
+    final cleanCount = items.length - errorCount - skippedCount;
+    final skippedSuffix = skippedCount > 0 ? ', $skippedCount skipped' : '';
+    final deferredSuffix = deferredCount > 0
+        ? ', $deferredCount thumbnail(s) deferred to viewer'
+        : '';
+    final lines = <String>[
+      'Rendered ${items.length} widget '
+          'preview${items.length == 1 ? '' : 's'} '
+          '($cleanCount clean, $errorCount with errors'
+          '$skippedSuffix$deferredSuffix):',
+      for (final item in items) _formatGalleryItemLine(item),
+    ];
+    return lines.join('\n');
+  }
+
+  static String _formatGalleryItemLine(Map<String, Object?> item) {
+    final previewId =
+        (item[ParameterNames.previewId] as String?) ??
+        (item[_idKey] as String?) ??
+        '<unknown>';
+    final name = item[ParameterNames.name] as String?;
+    final group = item[_groupKey] as String?;
+    final renderedWidth = item[_renderedWidthKey] as num?;
+    final renderedHeight = item[_renderedHeightKey] as num?;
+    final captureSkipped = item[_captureSkippedKey] as bool? ?? false;
+    final hasErrors = item[_hasErrorsKey] as bool? ?? false;
+    final diagnostics = _extractMapList(item[_diagnosticsKey]);
+
+    final meta = <String>[
+      if (name != null && name.isNotEmpty) '"$name"',
+      if (group != null && group.isNotEmpty) 'group: $group',
+      if (renderedWidth != null && renderedHeight != null)
+        '${renderedWidth}x$renderedHeight',
+    ];
+    final metaSuffix = meta.isEmpty ? '' : ' (${meta.join(', ')})';
+    if (captureSkipped) {
+      return '- `$previewId`$metaSuffix: not captured '
+          '(gallery time budget exceeded; render individually)';
+    }
+    if (!hasErrors) {
+      return '- `$previewId`$metaSuffix: ok';
+    }
+    final firstSummary = diagnostics.isNotEmpty
+        ? diagnostics.first[_summaryKey] as String?
+        : null;
+    final detail = firstSummary != null && firstSummary.isNotEmpty
+        ? ' - $firstSummary'
+        : '';
+    return '- `$previewId`$metaSuffix: error '
+        '(${diagnostics.length} diagnostic(s))$detail';
+  }
+
   static String _formatPreviewListText(List<Map<String, Object?>> previews) {
     if (previews.isEmpty) {
       return 'No widget previews found.';
@@ -2002,4 +2409,21 @@ final class _HeadlessStartupException implements Exception {
 
   @override
   String toString() => message;
+}
+
+sealed class _RootValidationResult {
+  const _RootValidationResult();
+}
+
+final class _ValidRootResult extends _RootValidationResult {
+  const _ValidRootResult({required this.normalizedRoot, required this.rootUri});
+
+  final String normalizedRoot;
+  final String rootUri;
+}
+
+final class _InvalidRootResult extends _RootValidationResult {
+  const _InvalidRootResult(this.errorResult);
+
+  final CallToolResult errorResult;
 }

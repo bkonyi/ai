@@ -2301,6 +2301,7 @@ Found 2 Dart Tooling Daemon instance(s):
       final renderTool = toolsResult.tools.singleWhere(
         (tool) => tool.name == ToolNames.renderWidgetPreview.name,
       );
+      expect(renderTool.inputSchema.required, [ParameterNames.root]);
       expect((renderTool as Map<String, Object?>)['_meta'], {
         'ui': {'resourceUri': WidgetPreviewSupport.widgetPreviewViewerUri},
       });
@@ -2366,6 +2367,21 @@ Found 2 Dart Tooling Daemon instance(s):
           ),
           contains('img.decode()'),
           contains("previewImg.addEventListener('load', reportSizeChanged)"),
+          contains("ALL_PREVIEWS_ID = '*'"),
+          contains('id="all-previews-btn"'),
+          contains('id="gallery-root"'),
+          contains('.stage.gallery-mode'),
+          contains('max-height: 500px; overflow-y: auto'),
+          contains('repeat(auto-fill, minmax(210px, 1fr))'),
+          contains('gallery-card'),
+          contains('All Previews ('),
+          contains('lazyFetchDeferredThumbnails'),
+          contains('captureSkipped'),
+          contains('refreshGalleryDiagnosticsFromSnapshot'),
+          contains('thumbnailFetchError'),
+          contains('Thumbnail unavailable'),
+          contains('focusCachedGalleryItem'),
+          contains('restoreGalleryFromSnapshot'),
           contains('Interact Live (60fps)'),
           contains('Attach to Prompt'),
           contains('Ask Agent'),
@@ -2559,6 +2575,505 @@ Found 2 Dart Tooling Daemon instance(s):
       expect(result.structuredContent!['imageBase64'], _samplePngBase64);
       expect(result.structuredContent, isNot(contains('webPreviewUri')));
     });
+
+    test(
+      'render_widget_preview gallery mode renders all previews when previewId '
+      'is omitted, blank, or "*" and handles empty or compile-error workspaces',
+      () async {
+        final dtdBroker = await _FakeDtdBroker.start();
+        addTearDown(dtdBroker.close);
+
+        var syncCalls = 0;
+        final listParamsLog = <Map<String, Object?>>[];
+        final capturedIds = <String>[];
+        var compileSuccess = true;
+        var currentPreviews = <Map<String, Object?>>[
+          {
+            'id': 'package:my_app/cards.dart::primaryCard',
+            'functionName': 'primaryCard',
+            'name': 'Primary Card',
+            'group': 'Cards',
+            'width': 320.0,
+            'height': 180.0,
+            'brightness': 'light',
+            'hasError': false,
+          },
+          {
+            'id': 'package:my_app/badges.dart::statusBadge',
+            'functionName': 'statusBadge',
+            'name': 'Status Badge',
+            'group': 'Badges',
+            'width': 160.0,
+            'height': 48.0,
+            'brightness': 'light',
+            'hasError': false,
+          },
+        ];
+
+        dtdBroker.registerPreviewSession(
+          previewService: 'widget-preview-gallery',
+          scaffoldService: 'PreviewScaffold-gallery',
+          projectRoot: _projectPath,
+          onSyncPreviews: (_) {
+            syncCalls++;
+            return {
+              'type': 'SyncPreviewsResponse',
+              'compileSuccess': compileSuccess,
+              'compileError': compileSuccess
+                  ? null
+                  : 'lib/cards.dart:4:1: Error: Unexpected token.',
+              'errorPreviewCount': compileSuccess ? 0 : 2,
+            };
+          },
+          onListPreviews: (params) {
+            listParamsLog.add(params);
+            return {'type': 'PreviewListResponse', 'previews': currentPreviews};
+          },
+          onCapturePreview: (params) {
+            final id = params['previewId'] as String;
+            capturedIds.add(id);
+            final isCard = id.endsWith('primaryCard');
+            return {
+              'type': 'CapturePreviewResponse',
+              'previewId': id,
+              'name': isCard ? 'Primary Card' : 'Status Badge',
+              'renderedWidth': (params['width'] as num?)?.toDouble() ?? 320.0,
+              'renderedHeight': (params['height'] as num?)?.toDouble() ?? 180.0,
+              'pixelRatio': (params['pixelRatio'] as num?)?.toDouble() ?? 1.0,
+              'brightness': params['brightness'] ?? 'light',
+              'textScaleFactor':
+                  (params['textScaleFactor'] as num?)?.toDouble() ?? 1.0,
+              'imageBase64': 'data:image/png;base64,$_samplePngBase64',
+              'hasErrors': false,
+              'diagnostics': <Map<String, Object?>>[],
+            };
+          },
+        );
+
+        await client.callTool(
+          CallToolRequest(
+            name: DartToolingDaemonSupport.dtdTool.name,
+            arguments: {
+              ParameterNames.command: DtdCommand.connect,
+              ParameterNames.uri: dtdBroker.uri.toString(),
+            },
+          ),
+        );
+
+        for (final previewIdArg in <String?>[null, '   ', '*']) {
+          capturedIds.clear();
+          final result = await client.callTool(
+            CallToolRequest(
+              name: ToolNames.renderWidgetPreview.name,
+              arguments: {
+                ParameterNames.root: projectRoot.uri,
+                ParameterNames.previewId: ?previewIdArg,
+                ParameterNames.width: 375,
+                ParameterNames.height: 220,
+                ParameterNames.devicePixelRatio: 2.0,
+                ParameterNames.brightness: 'dark',
+                ParameterNames.textScaleFactor: 1.3,
+              },
+            ),
+          );
+
+          expect(result.isError, isFalse);
+          // Gallery mode omits duplicate Content.image blocks to keep payload
+          // compact.
+          expect(result.content, hasLength(1));
+          expect(result.content.single.isText, isTrue);
+          expect(
+            (result.content.single as TextContent).text,
+            contains('Rendered 2 widget previews (2 clean, 0 with errors):'),
+          );
+          expect(capturedIds, [
+            'package:my_app/cards.dart::primaryCard',
+            'package:my_app/badges.dart::statusBadge',
+          ]);
+
+          final sc = result.structuredContent!;
+          expect(sc['root'], projectRoot.uri);
+          expect(sc['previewId'], '*');
+          expect(sc['isGallery'], isTrue);
+          expect(sc['totalCount'], 2);
+          expect(sc['errorCount'], 0);
+          expect(sc['width'], 375.0);
+          expect(sc['height'], 220.0);
+          expect(sc['pixelRatio'], 2.0);
+          expect(sc['brightness'], 'dark');
+          expect(sc['textScaleFactor'], 1.3);
+          expect(sc['hasErrors'], isFalse);
+          expect(sc['webPreviewUri'], 'http://localhost:54321');
+          expect(
+            sc['sidecarUri'],
+            'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
+            'previewId=*&brightness=dark',
+          );
+          expect(
+            sc['legacySidecarUri'],
+            'sidecar://flutter_widget_preview/live?root=%2Fproject&'
+            'previewId=*&brightness=dark',
+          );
+          final galleryPreviews = sc['previews'] as List<Object?>;
+          expect(galleryPreviews, hasLength(2));
+          final firstItem = galleryPreviews.first as Map<String, Object?>;
+          expect(
+            firstItem['previewId'],
+            'package:my_app/cards.dart::primaryCard',
+          );
+          expect(firstItem['group'], 'Cards');
+          expect(firstItem['imageBase64'], _samplePngBase64);
+          expect(firstItem, isNot(contains('imageDeferred')));
+        }
+        expect(syncCalls, 3);
+        expect(listParamsLog, everyElement({'sync': false}));
+
+        // Empty workspace succeeds without requiring capturePreview calls.
+        currentPreviews = const <Map<String, Object?>>[];
+        dtdBroker.unregisterService('PreviewScaffold-gallery');
+        final emptyResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.renderWidgetPreview.name,
+            arguments: {ParameterNames.root: projectRoot.uri},
+          ),
+        );
+        expect(emptyResult.isError, isFalse);
+        expect(emptyResult.structuredContent!['isGallery'], isTrue);
+        expect(emptyResult.structuredContent!['previewId'], '*');
+        expect(emptyResult.structuredContent!['totalCount'], 0);
+        expect(emptyResult.structuredContent!['previews'], isEmpty);
+
+        // Compile failure during syncPreviews returns gallery compile error.
+        compileSuccess = false;
+        final compileErrResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.renderWidgetPreview.name,
+            arguments: {
+              ParameterNames.root: projectRoot.uri,
+              ParameterNames.brightness: 'light',
+            },
+          ),
+        );
+        expect(compileErrResult.isError, isTrue);
+        expect(compileErrResult.structuredContent!['previewId'], '*');
+        expect(compileErrResult.structuredContent!['isGallery'], isTrue);
+        expect(compileErrResult.structuredContent!['compileSuccess'], isFalse);
+        expect(
+          compileErrResult.structuredContent!['compileError'],
+          contains('Unexpected token'),
+        );
+        expect(
+          compileErrResult.structuredContent!['sidecarUri'],
+          'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
+          'previewId=*&brightness=light',
+        );
+      },
+    );
+
+    test('render_widget_preview gallery mode aggregates mixed healthy, '
+        'compile-error, overflow, and RPC-failing previews', () async {
+      final dtdBroker = await _FakeDtdBroker.start();
+      addTearDown(dtdBroker.close);
+
+      final capturedIds = <String>[];
+      dtdBroker.registerPreviewSession(
+        previewService: 'widget-preview-mixed',
+        scaffoldService: 'PreviewScaffold-mixed',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onListPreviews: (_) => {
+          'type': 'PreviewListResponse',
+          'previews': [
+            {
+              'id': 'package:my_app/a.dart::healthyPreview',
+              'functionName': 'healthyPreview',
+              'name': 'Healthy',
+              'group': 'Core',
+              'hasError': false,
+            },
+            {
+              'id': 'package:my_app/b.dart::compileBrokenPreview',
+              'functionName': 'compileBrokenPreview',
+              'name': 'Compile Broken',
+              'group': 'Core',
+              'hasError': true,
+              'errorMessage': 'Preview argument must be a public constant.',
+            },
+            {
+              'id': 'package:my_app/c.dart::overflowPreview',
+              'functionName': 'overflowPreview',
+              'name': 'Overflowing',
+              'group': 'Edge',
+              'hasError': false,
+            },
+            {
+              'id': 'package:my_app/d.dart::rpcBrokenPreview',
+              'functionName': 'rpcBrokenPreview',
+              'name': 'RPC Broken',
+              'group': 'Edge',
+              'hasError': false,
+            },
+          ],
+        },
+        onCapturePreview: (params) {
+          final id = params['previewId'] as String;
+          capturedIds.add(id);
+          if (id.endsWith('rpcBrokenPreview')) {
+            throw RpcException(101, 'Preview "$id" disappeared mid-render.');
+          }
+          final isOverflow = id.endsWith('overflowPreview');
+          return {
+            'type': 'CapturePreviewResponse',
+            'previewId': id,
+            'name': isOverflow ? 'Overflowing' : 'Healthy',
+            'renderedWidth': 300.0,
+            'renderedHeight': 150.0,
+            'pixelRatio': 1.0,
+            'imageBase64': _samplePngBase64,
+            'hasErrors': isOverflow,
+            'diagnostics': isOverflow
+                ? [
+                    {
+                      'phase': 'paint',
+                      'kind': 'overflow',
+                      'summary': 'A RenderFlex overflowed by 24 pixels.',
+                      'overflowPixels': 24.0,
+                    },
+                  ]
+                : <Map<String, Object?>>[],
+          };
+        },
+      );
+
+      await client.callTool(
+        CallToolRequest(
+          name: DartToolingDaemonSupport.dtdTool.name,
+          arguments: {
+            ParameterNames.command: DtdCommand.connect,
+            ParameterNames.uri: dtdBroker.uri.toString(),
+          },
+        ),
+      );
+
+      final result = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: '*',
+          },
+        ),
+      );
+
+      expect(result.isError, isTrue);
+      expect(capturedIds, [
+        'package:my_app/a.dart::healthyPreview',
+        'package:my_app/c.dart::overflowPreview',
+        'package:my_app/d.dart::rpcBrokenPreview',
+      ]);
+      expect(
+        (result.content.single as TextContent).text,
+        contains('Rendered 4 widget previews (1 clean, 3 with errors):'),
+      );
+
+      final sc = result.structuredContent!;
+      expect(sc['isGallery'], isTrue);
+      expect(sc['totalCount'], 4);
+      expect(sc['errorCount'], 3);
+      expect(sc['hasErrors'], isTrue);
+
+      final items = (sc['previews'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(items[0]['hasErrors'], isFalse);
+      expect(items[0]['imageBase64'], _samplePngBase64);
+
+      expect(items[1]['hasError'], isTrue);
+      expect(items[1]['hasErrors'], isTrue);
+      expect(
+        items[1]['errorMessage'],
+        'Preview argument must be a public constant.',
+      );
+      expect(items[1], isNot(contains('imageBase64')));
+
+      expect(items[2]['hasErrors'], isTrue);
+      expect(items[2]['imageBase64'], _samplePngBase64);
+      expect((items[2]['diagnostics'] as List<Object?>).single, {
+        'phase': 'paint',
+        'kind': 'overflow',
+        'summary': 'A RenderFlex overflowed by 24 pixels.',
+        'overflowPixels': 24.0,
+      });
+
+      expect(items[3]['hasErrors'], isTrue);
+      expect(items[3], isNot(contains('imageBase64')));
+      final rpcDiag =
+          (items[3]['diagnostics'] as List<Object?>).single
+              as Map<String, Object?>;
+      expect(rpcDiag['kind'], 'rpc_error');
+      expect(rpcDiag['summary'], contains('RPC error (101)'));
+    });
+
+    test(
+      'render_widget_preview gallery mode stops requesting PNGs once 650000 '
+      'inline base64 budget is exhausted and bounds total capture duration',
+      () async {
+        final dtdBroker = await _FakeDtdBroker.start();
+        addTearDown(dtdBroker.close);
+
+        final chunk400k = 'A' * 400_000;
+        final chunk300k = 'B' * 300_000;
+        final receivedIncludeImage = <String, bool?>{};
+
+        dtdBroker.registerPreviewSession(
+          previewService: 'widget-preview-budget',
+          scaffoldService: 'PreviewScaffold-budget',
+          projectRoot: _projectPath,
+          onSyncPreviews: (_) => {
+            'type': 'SyncPreviewsResponse',
+            'compileSuccess': true,
+          },
+          onListPreviews: (_) => {
+            'type': 'PreviewListResponse',
+            'previews': [
+              {'id': 'package:my_app/p.dart::p1', 'name': 'P1'},
+              {'id': 'package:my_app/p.dart::p2', 'name': 'P2'},
+              {'id': 'package:my_app/p.dart::p3', 'name': 'P3'},
+              {'id': 'package:my_app/p.dart::p4BuildErr', 'name': 'P4'},
+            ],
+          },
+          onCapturePreview: (params) {
+            final id = params['previewId'] as String;
+            final includeImg = params['includeImage'] as bool?;
+            receivedIncludeImage[id] = includeImg;
+            if (id.endsWith('p4BuildErr')) {
+              return {
+                'type': 'CapturePreviewResponse',
+                'previewId': id,
+                'renderedWidth': 375.0,
+                'renderedHeight': 240.0,
+                'pixelRatio': 2.0,
+                'imageBase64': null,
+                'hasErrors': true,
+                'diagnostics': [
+                  {
+                    'phase': 'build',
+                    'kind': 'exception',
+                    'summary': 'Null check operator used on a null value',
+                  },
+                ],
+              };
+            }
+            final payload = switch (id) {
+              'package:my_app/p.dart::p1' => 'data:image/png;base64,$chunk400k',
+              'package:my_app/p.dart::p2' => chunk300k,
+              _ => 'SHOULD_NOT_BE_REQUESTED',
+            };
+            return {
+              'type': 'CapturePreviewResponse',
+              'previewId': id,
+              'renderedWidth': 375.0,
+              'renderedHeight': 240.0,
+              'pixelRatio': 2.0,
+              'imageBase64': includeImg == true ? payload : null,
+              'hasErrors': false,
+              'diagnostics': <Map<String, Object?>>[],
+            };
+          },
+        );
+
+        await client.callTool(
+          CallToolRequest(
+            name: DartToolingDaemonSupport.dtdTool.name,
+            arguments: {
+              ParameterNames.command: DtdCommand.connect,
+              ParameterNames.uri: dtdBroker.uri.toString(),
+            },
+          ),
+        );
+
+        final result = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.renderWidgetPreview.name,
+            arguments: {ParameterNames.root: projectRoot.uri},
+          ),
+        );
+
+        expect(result.isError, isTrue);
+        expect(receivedIncludeImage, {
+          'package:my_app/p.dart::p1': true,
+          'package:my_app/p.dart::p2': true,
+          // Budget exhausted after p2 overflow -> includeImage: false!
+          'package:my_app/p.dart::p3': false,
+          'package:my_app/p.dart::p4BuildErr': false,
+        });
+        expect(
+          (result.content.single as TextContent).text,
+          contains('2 thumbnail(s) deferred to viewer'),
+        );
+
+        final items = (result.structuredContent!['previews'] as List<Object?>)
+            .cast<Map<String, Object?>>();
+        // 400k <= 650k -> inlined.
+        expect(items[0]['imageBase64'], chunk400k);
+        expect(items[0], isNot(contains('imageDeferred')));
+        // 400k + 300k = 700k > 650k -> deferred, exhausting remaining budget.
+        expect(items[1], isNot(contains('imageBase64')));
+        expect(items[1]['imageDeferred'], isTrue);
+        expect(items[1]['renderedWidth'], 375.0);
+        expect(items[1]['renderedHeight'], 240.0);
+        // p3 captured with includeImage: false -> dimensions preserved &
+        // imageDeferred: true without encoding PNG twice!
+        expect(items[2], isNot(contains('imageBase64')));
+        expect(items[2]['imageDeferred'], isTrue);
+        expect(items[2]['renderedWidth'], 375.0);
+        expect(items[2]['renderedHeight'], 240.0);
+        // p4BuildErr captured with includeImage: false -> build error preserved
+        // and not marked imageDeferred.
+        expect(items[3]['hasErrors'], isTrue);
+        expect(items[3], isNot(contains('imageDeferred')));
+
+        expect(jsonEncode(result).length, lessThan(1024 * 1024));
+
+        // Verify galleryCaptureTimeout defers remaining captures without
+        // invoking capturePreview.
+        receivedIncludeImage.clear();
+        server.galleryCaptureTimeout = Duration.zero;
+        final deadlineResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.renderWidgetPreview.name,
+            arguments: {ParameterNames.root: projectRoot.uri},
+          ),
+        );
+        expect(receivedIncludeImage, isEmpty);
+        expect(deadlineResult.isError, isFalse);
+        final deadlineText =
+            (deadlineResult.content.single as TextContent).text;
+        expect(
+          deadlineText,
+          allOf(
+            contains('0 clean, 0 with errors, 4 skipped'),
+            contains(
+              'not captured (gallery time budget exceeded; '
+              'render individually)',
+            ),
+          ),
+        );
+        final deadlineItems =
+            (deadlineResult.structuredContent!['previews'] as List<Object?>)
+                .cast<Map<String, Object?>>();
+        expect(deadlineItems, hasLength(4));
+        expect(
+          deadlineItems.every(
+            (item) =>
+                item['captureSkipped'] == true && item['imageDeferred'] == true,
+          ),
+          isTrue,
+        );
+      },
+    );
   });
 }
 

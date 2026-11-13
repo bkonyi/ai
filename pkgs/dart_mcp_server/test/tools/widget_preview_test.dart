@@ -456,6 +456,10 @@ Found 2 Dart Tooling Daemon instance(s):
           'hasErrors': false,
           'diagnostics': <Map<String, Object?>>[],
           'webPreviewUri': 'http://localhost:54321',
+          'livePreviewUrl':
+              'http://localhost:54321#embed=1&previewId=package%3Amy_app%2F'
+              'card.dart%3A%3AcardPreview&brightness=dark&width=400&height=250&'
+              'textScale=1.25',
           'sidecarUri':
               'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
               'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
@@ -577,6 +581,9 @@ Found 2 Dart Tooling Daemon instance(s):
           'hasErrors': true,
           'diagnostics': [overflowDiagnostic],
           'webPreviewUri': 'http://localhost:54321',
+          'livePreviewUrl':
+              'http://localhost:54321#embed=1&previewId=package%3Amy_app%2F'
+              'card.dart%3A%3AoverflowPreview',
           'sidecarUri':
               'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
               'previewId=package%3Amy_app%2Fcard.dart%3A%3AoverflowPreview&'
@@ -659,6 +666,9 @@ Found 2 Dart Tooling Daemon instance(s):
         'hasErrors': false,
         'diagnostics': <Map<String, Object?>>[],
         'webPreviewUri': 'http://localhost:54321',
+        'livePreviewUrl':
+            'http://localhost:54321#embed=1&previewId=package%3Amy_app%2F'
+            'card.dart%3A%3AcardPreview',
         'sidecarUri':
             'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
             'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
@@ -701,6 +711,9 @@ Found 2 Dart Tooling Daemon instance(s):
           },
         ],
         'webPreviewUri': 'http://localhost:54321',
+        'livePreviewUrl':
+            'http://localhost:54321#embed=1&previewId=package%3Amy_app%2F'
+            'card.dart%3A%3AcardPreview',
         'sidecarUri':
             'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
             'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
@@ -979,14 +992,15 @@ Found 2 Dart Tooling Daemon instance(s):
         await pumpEventQueue();
         expect(processManager.startedCommands, hasLength(1));
 
-        // Emit `widget_preview.started` without explicit service names to also
-        // exercise DTD service discovery fallback on headless startup.
+        // Emit `widget_preview.started` with required service names.
         final startedEvent = jsonEncode([
           {
             'event': 'widget_preview.started',
             'params': {
               'url': 'http://localhost:54321',
               'dtdUri': headlessDtd.uri.toString(),
+              'previewService': 'widget-preview-dedup',
+              'scaffoldService': 'PreviewScaffold-dedup',
               'projectRoot': _projectPath,
             },
           },
@@ -1432,14 +1446,14 @@ Found 2 Dart Tooling Daemon instance(s):
             exitOnKill: false,
           );
           activeProcess = process;
-          // Omit explicit `previewService` so `_startHeadlessSession` exercises
-          // both `dtdConnector` and `_findPreviewServiceOnDtd`.
           final startedEvent = jsonEncode([
             {
               'event': 'widget_preview.started',
               'params': {
                 'url': 'http://localhost:54321',
                 'dtdUri': headlessDtd.uri.toString(),
+                'previewService': 'widget-preview-exit-race',
+                'scaffoldService': 'PreviewScaffold-exit-race',
                 'projectRoot': _projectPath,
               },
             },
@@ -2131,8 +2145,10 @@ Found 2 Dart Tooling Daemon instance(s):
       expect(timeoutResult.isError, isTrue);
       expect(
         (timeoutResult.content.single as TextContent).text,
-        contains('TimeoutException'),
+        contains('Timed out after'),
       );
+      expect(processManager.startedCommands, hasLength(1));
+      expect(processManager.killedPids, isEmpty);
     });
 
     test(
@@ -2201,9 +2217,9 @@ Found 2 Dart Tooling Daemon instance(s):
         expect(headlessDtd.activeConnectionCount, 1);
 
         // 2. Simulate `flutter_tools` exiting unexpectedly
-        // (`kServiceDisappeared` on `widget-preview-s1`) while standalone
-        // `dart tooling-daemon` stays open (`!dtd.isClosed`) and wrapper
-        // process 8601 has not exited yet.
+        // (unregistered `widget-preview-s1` -> `-32601` from real DTD) while
+        // standalone `dart tooling-daemon` stays open (`!dtd.isClosed`) and
+        // wrapper process 8601 has not exited yet.
         headlessDtd.unregisterService('widget-preview-s1');
 
         final disappeared = await client.callTool(
@@ -2215,25 +2231,26 @@ Found 2 Dart Tooling Daemon instance(s):
         expect(disappeared.isError, isTrue);
         expect(
           (disappeared.content.single as TextContent).text,
-          contains('${RpcErrorCodes.kServiceDisappeared}'),
+          contains('${RpcErrorCodes.kMethodNotFound}'),
         );
-        // Cached session #1 must be evicted, closed, and terminated.
+        // Cached session #1 and failed single-recovery attempt #2 must be
+        // evicted, closed, and terminated.
         await pumpEventQueue();
         expect(headlessDtd.activeConnectionCount, 0);
-        expect(processManager.killedPids, [8601]);
+        expect(processManager.killedPids, [8601, 8602]);
 
         // 3. Subsequent call for the same root must NOT stay poisoned; it must
-        // spawn healthy session #2 (PID 8602) and succeed.
+        // spawn healthy session #3 (PID 8603) and succeed.
         headlessDtd.registerPreviewSession(
-          previewService: 'widget-preview-s2',
-          scaffoldService: 'PreviewScaffold-s2',
+          previewService: 'widget-preview-s3',
+          scaffoldService: 'PreviewScaffold-s3',
           projectRoot: _projectPath,
           onListPreviews: (_) => {
             'type': 'PreviewListResponse',
             'previews': [
               {
                 'id': 'package:my_app/card.dart::cardPreview',
-                'name': 'Session 2',
+                'name': 'Session 3',
                 'hasError': false,
               },
             ],
@@ -2257,10 +2274,10 @@ Found 2 Dart Tooling Daemon instance(s):
           ),
         );
         expect(recovered.isError, isNot(true));
-        expect(processManager.startedCommands, hasLength(2));
+        expect(processManager.startedCommands, hasLength(3));
 
         // 4. Abrupt DTD transport disconnect during `capturePreview` must also
-        // evict and dispose session #2 (PID 8602) so session #3 can start.
+        // evict and dispose session #3 (PID 8603) and retry #4 (PID 8604).
         final transportFailed = await client.callTool(
           CallToolRequest(
             name: ToolNames.renderWidgetPreview.name,
@@ -2273,11 +2290,11 @@ Found 2 Dart Tooling Daemon instance(s):
         );
         expect(transportFailed.isError, isTrue);
         await pumpEventQueue();
-        expect(processManager.killedPids, [8601, 8602]);
+        expect(processManager.killedPids, [8601, 8602, 8603, 8604]);
 
         headlessDtd.registerPreviewSession(
-          previewService: 'widget-preview-s3',
-          scaffoldService: 'PreviewScaffold-s3',
+          previewService: 'widget-preview-s5',
+          scaffoldService: 'PreviewScaffold-s5',
           projectRoot: _projectPath,
           onListPreviews: (_) => {
             'type': 'PreviewListResponse',
@@ -2291,7 +2308,7 @@ Found 2 Dart Tooling Daemon instance(s):
           ),
         );
         expect(afterTransportRecovery.isError, isNot(true));
-        expect(processManager.startedCommands, hasLength(3));
+        expect(processManager.startedCommands, hasLength(5));
       },
     );
 
@@ -3074,6 +3091,629 @@ Found 2 Dart Tooling Daemon instance(s):
         );
       },
     );
+
+    test(
+      'fails fast with Requires Flutter >= 3.50 when active DTD widget-preview '
+      'service lacks getServiceInfo or capturePreview (-32601)',
+      () async {
+        // Case 1: Active DTD has a legacy `widget-preview` service without
+        // `getServiceInfo` while `<projectRoot>/.widget_preview/` exists.
+        fileSystem.directory('$_projectPath/.widget_preview').createSync();
+        final legacyDtd = await _FakeDtdBroker.start();
+        addTearDown(legacyDtd.close);
+        legacyDtd.registerServiceMethod(
+          'widget-preview-legacy',
+          'legacyOnlyMethod',
+          (_) => <String, Object?>{'type': 'Success'},
+        );
+
+        await client.callTool(
+          CallToolRequest(
+            name: DartToolingDaemonSupport.dtdTool.name,
+            arguments: {
+              ParameterNames.command: DtdCommand.connect,
+              ParameterNames.uri: legacyDtd.uri.toString(),
+            },
+          ),
+        );
+
+        final legacyResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.listWidgetPreviews.name,
+            arguments: {ParameterNames.root: projectRoot.uri},
+          ),
+        );
+        expect(legacyResult.isError, isTrue);
+        expect(
+          (legacyResult.content.single as TextContent).text,
+          contains('Requires Flutter >= 3.50'),
+        );
+        // Must NOT spawn a colliding headless daemon.
+        expect(processManager.startedCommands, isEmpty);
+
+        // Case 2: `getServiceInfo` matches `projectRoot`, but `capturePreview`
+        // fails with JSON-RPC `-32601 Method not found`.
+        final partialDtd = await _FakeDtdBroker.start();
+        addTearDown(partialDtd.close);
+        partialDtd.registerPreviewSession(
+          previewService: 'widget-preview-partial',
+          scaffoldService: 'PreviewScaffold-partial',
+          projectRoot: _projectPath,
+          onSyncPreviews: (_) => {
+            'type': 'SyncPreviewsResponse',
+            'compileSuccess': true,
+          },
+          onCapturePreview: (_) =>
+              throw RpcException.methodNotFound('capturePreview'),
+        );
+
+        final dtdUri = partialDtd.uri.toString();
+        processManager.onRun([
+          sdk.dartExecutablePath,
+          'tooling-daemon',
+          '--list',
+        ], (_) => ProcessResult(101, 0, 'WS URI: $dtdUri\n', ''));
+
+        // Disconnect legacy DTD first by closing it so `--list` probes
+        // `partialDtd`.
+        await legacyDtd.close();
+
+        final captureUnsupported = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.renderWidgetPreview.name,
+            arguments: {
+              ParameterNames.root: projectRoot.uri,
+              ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+            },
+          ),
+        );
+        expect(captureUnsupported.isError, isTrue);
+        expect(
+          (captureUnsupported.content.single as TextContent).text,
+          contains('Requires Flutter >= 3.50'),
+        );
+        expect(processManager.startedCommands, isEmpty);
+      },
+    );
+
+    test(
+      'kills child process and returns Requires Flutter >= 3.50 when spawned '
+      'CLI exits on unknown --headless flag or omits dtdUri',
+      () async {
+        // Case 1: `flutter widget-preview start --headless --machine` exits
+        // with unknown option `--headless`.
+        processManager.onStart(
+          [
+            sdk.flutterExecutablePath,
+            'widget-preview',
+            'start',
+            '--headless',
+            '--machine',
+          ],
+          (_) {
+            final proc = _ControllableProcess(pid: 9101);
+            proc.emitStderr('Could not find an option named "--headless".\n');
+            unawaited(proc.completeExit(64));
+            return proc;
+          },
+        );
+
+        final unknownFlagResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.listWidgetPreviews.name,
+            arguments: {ParameterNames.root: projectRoot.uri},
+          ),
+        );
+        expect(unknownFlagResult.isError, isTrue);
+        expect(
+          (unknownFlagResult.content.single as TextContent).text,
+          contains('Requires Flutter >= 3.50'),
+        );
+
+        // Case 2: `widget_preview.started` lacks `dtdUri` -> kills child
+        // process immediately and returns `Requires Flutter >= 3.50`.
+        late _ControllableProcess missingDtdProc;
+        processManager.onStart(
+          [
+            sdk.flutterExecutablePath,
+            'widget-preview',
+            'start',
+            '--headless',
+            '--machine',
+          ],
+          (_) {
+            missingDtdProc = _ControllableProcess(pid: 9102, exitOnKill: false);
+            final event = jsonEncode([
+              {
+                'event': 'widget_preview.started',
+                'params': {'url': 'http://localhost:54321'},
+              },
+            ]);
+            missingDtdProc.emitStdout('$event\n');
+            return missingDtdProc;
+          },
+        );
+
+        final missingDtdResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.listWidgetPreviews.name,
+            arguments: {ParameterNames.root: projectRoot.uri},
+          ),
+        );
+        expect(missingDtdResult.isError, isTrue);
+        expect(
+          (missingDtdResult.content.single as TextContent).text,
+          contains('Requires Flutter >= 3.50'),
+        );
+        expect(processManager.killedPids, contains(9102));
+      },
+    );
+
+    test('auto-recovers warm ownsProcess session on kServiceDisappeared and '
+        'TimeoutException, and never kills external sessions', () async {
+      // Part 1: Warm ownsProcess == true session fails with
+      // RpcException(112, kServiceDisappeared) on first call -> evicts,
+      // kills, respawns once, and succeeds on retry.
+      final headlessDtd = await _FakeDtdBroker.start();
+      addTearDown(headlessDtd.close);
+
+      headlessDtd.registerPreviewSession(
+        previewService: 'widget-preview-warm1',
+        scaffoldService: 'PreviewScaffold-warm1',
+        projectRoot: _projectPath,
+        onListPreviews: (_) => {
+          'type': 'PreviewListResponse',
+          'previews': <Map<String, Object?>>[],
+        },
+      );
+
+      var spawnCount = 0;
+      processManager.onStart(
+        [
+          sdk.flutterExecutablePath,
+          'widget-preview',
+          'start',
+          '--headless',
+          '--machine',
+        ],
+        (_) {
+          spawnCount++;
+          final suffix = 'warm$spawnCount';
+          final proc = _ControllableProcess(
+            pid: 9200 + spawnCount,
+            exitOnKill: false,
+          );
+          final event = jsonEncode([
+            {
+              'event': 'widget_preview.started',
+              'params': {
+                'appUrl': 'http://localhost:55555',
+                'dtdUri': headlessDtd.uri.toString(),
+                'previewService': 'widget-preview-$suffix',
+                'scaffoldService': 'PreviewScaffold-$suffix',
+              },
+            },
+          ]);
+          proc.emitStdout('$event\n');
+          return proc;
+        },
+      );
+
+      // Warm up session #1 (PID 9201).
+      final warmup = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.listWidgetPreviews.name,
+          arguments: {ParameterNames.root: projectRoot.uri},
+        ),
+      );
+      expect(warmup.isError, isNot(true));
+      expect(processManager.startedCommands, hasLength(1));
+
+      // Simulate hung/disappeared service #1 while #2 is ready on respawn.
+      headlessDtd.unregisterService('widget-preview-warm1');
+      headlessDtd.registerPreviewSession(
+        previewService: 'widget-preview-warm2',
+        scaffoldService: 'PreviewScaffold-warm2',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onCapturePreview: (_) => {
+          'type': 'CapturePreviewResponse',
+          'previewId': 'package:my_app/card.dart::cardPreview',
+          'renderedWidth': 200.0,
+          'renderedHeight': 100.0,
+          'pixelRatio': 1.0,
+          'imageBase64': _samplePngBase64,
+          'hasErrors': false,
+          'diagnostics': <Map<String, Object?>>[],
+        },
+      );
+
+      final recovered = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+            ParameterNames.brightness: 'dark',
+          },
+        ),
+      );
+      expect(recovered.isError, isNot(true));
+      expect(processManager.killedPids, [9201]);
+      expect(processManager.startedCommands, hasLength(2));
+      expect(
+        recovered.structuredContent!['livePreviewUrl'],
+        'http://localhost:55555#embed=1&previewId=package%3Amy_app%2F'
+        'card.dart%3A%3AcardPreview&brightness=dark',
+      );
+
+      // Part 2: TimeoutException on warm session #2 also evicts & respawns.
+      server.rpcTimeout = const Duration(milliseconds: 25);
+      headlessDtd.registerPreviewSession(
+        previewService: 'widget-preview-warm2',
+        scaffoldService: 'PreviewScaffold-warm2',
+        projectRoot: _projectPath,
+        onListPreviews: (_) => Future<Map<String, Object?>>.delayed(
+          const Duration(milliseconds: 250),
+          () => {'type': 'PreviewListResponse', 'previews': <Object?>[]},
+        ),
+      );
+      headlessDtd.registerPreviewSession(
+        previewService: 'widget-preview-warm3',
+        scaffoldService: 'PreviewScaffold-warm3',
+        projectRoot: _projectPath,
+        onListPreviews: (_) => {
+          'type': 'PreviewListResponse',
+          'previews': [
+            {'id': 'package:my_app/card.dart::cardPreview', 'name': 'Fast'},
+          ],
+        },
+      );
+
+      final timeoutRecovered = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.listWidgetPreviews.name,
+          arguments: {ParameterNames.root: projectRoot.uri},
+        ),
+      );
+      expect(timeoutRecovered.isError, isNot(true));
+      expect(processManager.killedPids, [9201, 9202]);
+      expect(processManager.startedCommands, hasLength(3));
+
+      // Part 3: External session (ownsProcess == false) is NEVER killed; if
+      // still unresponsive on re-probe, returns actionable IDE guidance.
+      await client.callTool(
+        CallToolRequest(
+          name: ToolNames.stopWidgetPreview.name,
+          arguments: {ParameterNames.root: projectRoot.uri},
+        ),
+      );
+      final killedBeforeExternal = processManager.killedPids.length;
+      final externalDtd = await _FakeDtdBroker.start();
+      addTearDown(externalDtd.close);
+      externalDtd.registerPreviewSession(
+        previewService: 'widget-preview-ext',
+        scaffoldService: 'PreviewScaffold-ext',
+        projectRoot: _projectPath,
+        onListPreviews: (_) => Future<Map<String, Object?>>.delayed(
+          const Duration(milliseconds: 250),
+          () => {'type': 'PreviewListResponse', 'previews': <Object?>[]},
+        ),
+      );
+      await client.callTool(
+        CallToolRequest(
+          name: DartToolingDaemonSupport.dtdTool.name,
+          arguments: {
+            ParameterNames.command: DtdCommand.connect,
+            ParameterNames.uri: externalDtd.uri.toString(),
+          },
+        ),
+      );
+
+      final externalFailed = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.listWidgetPreviews.name,
+          arguments: {ParameterNames.root: projectRoot.uri},
+        ),
+      );
+      expect(externalFailed.isError, isTrue);
+      expect(
+        (externalFailed.content.single as TextContent).text,
+        contains('Reload or restart the Widget Previewer'),
+      );
+      expect(processManager.killedPids, hasLength(killedBeforeExternal));
+    });
+
+    test('preserves healthy warm process when scaffold disappears transiently '
+        'while previewService stays alive', () async {
+      final headlessDtd = await _FakeDtdBroker.start();
+      addTearDown(headlessDtd.close);
+
+      var captureAttempt = 0;
+      headlessDtd.registerPreviewSession(
+        previewService: 'widget-preview-hot',
+        scaffoldService: 'PreviewScaffold-hot',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onCapturePreview: (_) {
+          captureAttempt++;
+          if (captureAttempt == 1) {
+            throw RpcErrorCodes.buildRpcException(
+              RpcErrorCodes.kServiceDisappeared,
+            );
+          }
+          headlessDtd.unregisterService('PreviewScaffold-hot');
+          throw RpcException.methodNotFound(
+            'PreviewScaffold-hot.capturePreview',
+          );
+        },
+      );
+
+      processManager.onStart(
+        [
+          sdk.flutterExecutablePath,
+          'widget-preview',
+          'start',
+          '--headless',
+          '--machine',
+        ],
+        (_) {
+          final proc = _ControllableProcess(pid: 9301, exitOnKill: false);
+          final event = jsonEncode([
+            {
+              'event': 'widget_preview.started',
+              'params': {
+                'url': 'http://localhost:54321',
+                'dtdUri': headlessDtd.uri.toString(),
+                'previewService': 'widget-preview-hot',
+                'scaffoldService': 'PreviewScaffold-hot',
+              },
+            },
+          ]);
+          proc.emitStdout('$event\n');
+          return proc;
+        },
+      );
+
+      final result = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+          },
+        ),
+      );
+      expect(result.isError, isTrue);
+      expect(
+        (result.content.single as TextContent).text,
+        contains('${RpcErrorCodes.kServiceDisappeared}'),
+      );
+      expect(processManager.startedCommands, hasLength(1));
+      expect(processManager.killedPids, isEmpty);
+
+      // Also verify real DTD behavior: when `PreviewScaffold-hot` is
+      // unregistered mid-call (`-32601 Method not found`) while
+      // `widget-preview-hot` remains registered, it must NOT kill the warm
+      // process or misreport `Requires Flutter >= 3.50`.
+      final unregisteredResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+          },
+        ),
+      );
+      expect(unregisteredResult.isError, isTrue);
+      final unregisteredText =
+          (unregisteredResult.content.single as TextContent).text;
+      expect(unregisteredText, contains('${RpcErrorCodes.kMethodNotFound}'));
+      expect(unregisteredText, isNot(contains('Requires Flutter >= 3.50')));
+      expect(processManager.startedCommands, hasLength(1));
+      expect(processManager.killedPids, isEmpty);
+    });
+
+    test('recovers single-preview and gallery renders when warm ownsProcess '
+        'session crashes mid-capture', () async {
+      // Part 1: Single-preview render crashes mid-`capturePreview` (DTD
+      // transport closes), evicts PID 9401, respawns PID 9402, and succeeds
+      // within the same call.
+      final firstDtd = await _FakeDtdBroker.start();
+      addTearDown(firstDtd.close);
+      final secondDtd = await _FakeDtdBroker.start();
+      addTearDown(secondDtd.close);
+
+      firstDtd.registerPreviewSession(
+        previewService: 'widget-preview-c1',
+        scaffoldService: 'PreviewScaffold-c1',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onCapturePreview: (_) async {
+          await firstDtd.disconnectClients();
+          return <String, Object?>{};
+        },
+      );
+
+      secondDtd.registerPreviewSession(
+        previewService: 'widget-preview-c2',
+        scaffoldService: 'PreviewScaffold-c2',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onListPreviews: (_) => {
+          'type': 'PreviewListResponse',
+          'previews': [
+            {
+              'id': 'package:my_app/card.dart::cardPreview',
+              'name': 'Recovered Card',
+              'hasError': false,
+            },
+          ],
+        },
+        onCapturePreview: (_) => {
+          'type': 'CapturePreviewResponse',
+          'previewId': 'package:my_app/card.dart::cardPreview',
+          'name': 'Recovered Card',
+          'renderedWidth': 200.0,
+          'renderedHeight': 100.0,
+          'pixelRatio': 1.0,
+          'imageBase64': _samplePngBase64,
+          'hasErrors': false,
+          'diagnostics': <Map<String, Object?>>[],
+        },
+      );
+
+      // Part 2 setup: Gallery render crashes on session #2 (after `c2`
+      // disconnects mid-capture), evicts PID 9402, respawns PID 9403 on
+      // `thirdDtd`, and succeeds.
+      final thirdDtd = await _FakeDtdBroker.start();
+      addTearDown(thirdDtd.close);
+      thirdDtd.registerPreviewSession(
+        previewService: 'widget-preview-c3',
+        scaffoldService: 'PreviewScaffold-c3',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onListPreviews: (_) => {
+          'type': 'PreviewListResponse',
+          'previews': [
+            {
+              'id': 'package:my_app/card.dart::cardPreview',
+              'name': 'Gallery Recovered',
+              'hasError': false,
+            },
+          ],
+        },
+        onCapturePreview: (_) => {
+          'type': 'CapturePreviewResponse',
+          'previewId': 'package:my_app/card.dart::cardPreview',
+          'name': 'Gallery Recovered',
+          'renderedWidth': 200.0,
+          'renderedHeight': 100.0,
+          'pixelRatio': 1.0,
+          'imageBase64': _samplePngBase64,
+          'hasErrors': false,
+          'diagnostics': <Map<String, Object?>>[],
+        },
+      );
+
+      final dtds = [firstDtd, secondDtd, thirdDtd];
+      var spawnCount = 0;
+      processManager.onStart(
+        [
+          sdk.flutterExecutablePath,
+          'widget-preview',
+          'start',
+          '--headless',
+          '--machine',
+        ],
+        (_) {
+          spawnCount++;
+          final dtd = dtds[spawnCount - 1];
+          final proc = _ControllableProcess(
+            pid: 9400 + spawnCount,
+            exitOnKill: false,
+          );
+          final event = jsonEncode([
+            {
+              'event': 'widget_preview.started',
+              'params': {
+                'url': 'http://localhost:54321',
+                'dtdUri': dtd.uri.toString(),
+                'previewService': 'widget-preview-c$spawnCount',
+                'scaffoldService': 'PreviewScaffold-c$spawnCount',
+              },
+            },
+          ]);
+          proc.emitStdout('$event\n');
+          return proc;
+        },
+      );
+
+      final singleRecovered = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+          },
+        ),
+      );
+      expect(singleRecovered.isError, isFalse);
+      expect(processManager.killedPids, [9401]);
+      expect(processManager.startedCommands, hasLength(2));
+
+      // Now make session #2 crash mid-gallery capture.
+      secondDtd.registerPreviewSession(
+        previewService: 'widget-preview-c2',
+        scaffoldService: 'PreviewScaffold-c2',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onListPreviews: (_) => {
+          'type': 'PreviewListResponse',
+          'previews': [
+            {
+              'id': 'package:my_app/card.dart::cardPreview',
+              'name': 'Recovered Card',
+              'hasError': false,
+            },
+          ],
+        },
+        onCapturePreview: (_) async {
+          await secondDtd.disconnectClients();
+          return <String, Object?>{};
+        },
+      );
+
+      final galleryRecovered = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: '*',
+          },
+        ),
+      );
+      expect(galleryRecovered.isError, isFalse);
+      expect(processManager.killedPids, [9401, 9402]);
+      expect(processManager.startedCommands, hasLength(3));
+      expect(
+        galleryRecovered.structuredContent!['previews'] as List<Object?>,
+        hasLength(1),
+      );
+    });
+
+    test('viewer.html includes SEP-1865 ui/open-link fallback alongside '
+        'com.google.antigravity/toggle-aux-pane', () async {
+      final resource = await client.readResource(
+        ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
+      );
+      final html = (resource.contents.single as TextResourceContents).text;
+      expect(html, contains('com.google.antigravity/toggle-aux-pane'));
+      expect(html, contains("sendRequest('ui/open-link'"));
+      expect(html, contains('livePreviewUrl'));
+      expect(html, contains('const url = new URL(base);'));
+      expect(html, contains("'embed=1'"));
+      expect(html, contains("'textScale='"));
+      expect(html, isNot(contains("new URL('/live'")));
+    });
   });
 }
 
@@ -3300,7 +3940,7 @@ final class _FakeDtdBroker {
     final method = params.method.substring(dotIndex + 1);
     final methods = _services[service];
     if (methods == null) {
-      throw RpcErrorCodes.buildRpcException(RpcErrorCodes.kServiceDisappeared);
+      throw RpcException.methodNotFound(params.method);
     }
     final handler = methods[method];
     if (handler == null) {

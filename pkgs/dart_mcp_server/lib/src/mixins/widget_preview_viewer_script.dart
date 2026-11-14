@@ -71,6 +71,10 @@ const widgetPreviewViewerScriptTail = r'''
     if (!base) return null;
     try {
       const url = new URL(base);
+      if (!url.pathname.endsWith('/live') && !url.pathname.endsWith('/live/')) {
+        url.pathname = (url.pathname.endsWith('/') ? url.pathname : url.pathname + '/') + 'live';
+      }
+      url.search = '';
       const parts = [
         'embed=1',
         'previewId=' + encodeURIComponent(state.previewId || ALL_PREVIEWS_ID),

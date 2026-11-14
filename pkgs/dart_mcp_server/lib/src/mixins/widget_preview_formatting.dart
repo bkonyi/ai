@@ -25,7 +25,18 @@ String? _buildLivePreviewUrl({
           parsedWebUri.scheme != _httpsScheme)) {
     return null;
   }
-  final baseUri = parsedWebUri.removeFragment();
+  final rawPath = parsedWebUri.path;
+  final livePath =
+      rawPath.endsWith('/$_liveSegment') || rawPath.endsWith('/$_liveSegment/')
+      ? rawPath
+      : '${rawPath.endsWith('/') ? rawPath : '$rawPath/'}$_liveSegment';
+  final baseUri = Uri(
+    scheme: parsedWebUri.scheme,
+    userInfo: parsedWebUri.userInfo,
+    host: parsedWebUri.host,
+    port: parsedWebUri.hasPort ? parsedWebUri.port : null,
+    path: livePath,
+  );
   final fragmentParts = <String>[
     _embedFragmentParam,
     '${ParameterNames.previewId}=${Uri.encodeComponent(previewId)}',

@@ -98,6 +98,7 @@ const _lenientUtf8Decoder = Utf8Decoder(allowMalformed: true);
 const _listFlag = '--list';
 const _listPreviewsMethod = 'listPreviews';
 const _livePreviewUrlKey = 'livePreviewUrl';
+const _liveSegment = 'live';
 const _liveSidecarTarget = 'flutter-widget-preview-live/live/live';
 const _machineFlag = '--machine';
 const _maxCollectedLogLines = 500;

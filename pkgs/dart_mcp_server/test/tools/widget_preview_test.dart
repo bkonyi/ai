@@ -457,7 +457,7 @@ Found 2 Dart Tooling Daemon instance(s):
           'diagnostics': <Map<String, Object?>>[],
           'webPreviewUri': 'http://localhost:54321',
           'livePreviewUrl':
-              'http://localhost:54321#embed=1&previewId=package%3Amy_app%2F'
+              'http://localhost:54321/live#embed=1&previewId=package%3Amy_app%2F'
               'card.dart%3A%3AcardPreview&brightness=dark&width=400&height=250&'
               'textScale=1.25',
           'sidecarUri':
@@ -493,85 +493,32 @@ Found 2 Dart Tooling Daemon instance(s):
       },
     );
 
-    test(
-      'render_widget_preview preserves PNG image while setting isError: true '
-      'on overflow diagnostics',
-      () async {
-        final dtdBroker = await _FakeDtdBroker.start();
-        addTearDown(dtdBroker.close);
+    test('render_widget_preview preserves PNG image while setting '
+        'isError: true on overflow diagnostics', () async {
+      final dtdBroker = await _FakeDtdBroker.start();
+      addTearDown(dtdBroker.close);
 
-        const overflowDiagnostic = <String, Object?>{
-          'phase': 'paint',
-          'kind': 'overflow',
-          'summary': 'A RenderFlex overflowed by 48 pixels on the right.',
-          'overflowPixels': 48.0,
-          'overflowSide': 'right',
-          'overflowAxis': 'horizontal',
-          'targetType': 'RenderFlex',
-        };
+      const overflowDiagnostic = <String, Object?>{
+        'phase': 'paint',
+        'kind': 'overflow',
+        'summary': 'A RenderFlex overflowed by 48 pixels on the right.',
+        'overflowPixels': 48.0,
+        'overflowSide': 'right',
+        'overflowAxis': 'horizontal',
+        'targetType': 'RenderFlex',
+      };
 
-        var syncCalled = false;
-        dtdBroker.registerPreviewSession(
-          previewService: 'widget-preview',
-          scaffoldService: 'PreviewScaffold',
-          projectRoot: _projectPath,
-          onSyncPreviews: (_) {
-            syncCalled = true;
-            return {'type': 'SyncPreviewsResponse', 'compileSuccess': true};
-          },
-          onCapturePreview: (_) => {
-            'type': 'CapturePreviewResponse',
-            'previewId': 'package:my_app/card.dart::overflowPreview',
-            'name': 'Overflow Card',
-            'renderedWidth': 300.0,
-            'renderedHeight': 120.0,
-            'pixelRatio': 1.0,
-            'imageBase64': _samplePngBase64,
-            'hasErrors': true,
-            'diagnostics': [overflowDiagnostic],
-          },
-        );
-
-        await client.callTool(
-          CallToolRequest(
-            name: DartToolingDaemonSupport.dtdTool.name,
-            arguments: {
-              ParameterNames.command: DtdCommand.connect,
-              ParameterNames.uri: dtdBroker.uri.toString(),
-            },
-          ),
-        );
-
-        final result = await client.callTool(
-          CallToolRequest(
-            name: ToolNames.renderWidgetPreview.name,
-            arguments: {
-              ParameterNames.root: projectRoot.uri,
-              ParameterNames.previewId: 'overflowPreview',
-              ParameterNames.sync: false,
-            },
-          ),
-        );
-
-        expect(syncCalled, isFalse);
-        expect(result.isError, isTrue);
-        expect(result.content, hasLength(2));
-
-        final text = (result.content.first as TextContent).text;
-        expect(
-          text,
-          allOf(
-            contains('[paint/overflow]'),
-            contains('A RenderFlex overflowed by 48 pixels on the right.'),
-            contains('"overflowPixels":48.0'),
-          ),
-        );
-
-        final image = result.content[1] as ImageContent;
-        expect(image.mimeType, 'image/png');
-        expect(image.data, _samplePngBase64);
-        expect(result.structuredContent, {
-          'root': projectRoot.uri,
+      var syncCalled = false;
+      dtdBroker.registerPreviewSession(
+        previewService: 'widget-preview',
+        scaffoldService: 'PreviewScaffold',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) {
+          syncCalled = true;
+          return {'type': 'SyncPreviewsResponse', 'compileSuccess': true};
+        },
+        onCapturePreview: (_) => {
+          'type': 'CapturePreviewResponse',
           'previewId': 'package:my_app/card.dart::overflowPreview',
           'name': 'Overflow Card',
           'renderedWidth': 300.0,
@@ -580,21 +527,71 @@ Found 2 Dart Tooling Daemon instance(s):
           'imageBase64': _samplePngBase64,
           'hasErrors': true,
           'diagnostics': [overflowDiagnostic],
-          'webPreviewUri': 'http://localhost:54321',
-          'livePreviewUrl':
-              'http://localhost:54321#embed=1&previewId=package%3Amy_app%2F'
-              'card.dart%3A%3AoverflowPreview',
-          'sidecarUri':
-              'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
-              'previewId=package%3Amy_app%2Fcard.dart%3A%3AoverflowPreview&'
-              'brightness=',
-          'legacySidecarUri':
-              'sidecar://flutter_widget_preview/live?root=%2Fproject&'
-              'previewId=package%3Amy_app%2Fcard.dart%3A%3AoverflowPreview&'
-              'brightness=',
-        });
-      },
-    );
+        },
+      );
+
+      await client.callTool(
+        CallToolRequest(
+          name: DartToolingDaemonSupport.dtdTool.name,
+          arguments: {
+            ParameterNames.command: DtdCommand.connect,
+            ParameterNames.uri: dtdBroker.uri.toString(),
+          },
+        ),
+      );
+
+      final result = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: 'overflowPreview',
+            ParameterNames.sync: false,
+          },
+        ),
+      );
+
+      expect(syncCalled, isFalse);
+      expect(result.isError, isTrue);
+      expect(result.content, hasLength(2));
+
+      final text = (result.content.first as TextContent).text;
+      expect(
+        text,
+        allOf(
+          contains('[paint/overflow]'),
+          contains('A RenderFlex overflowed by 48 pixels on the right.'),
+          contains('"overflowPixels":48.0'),
+        ),
+      );
+
+      final image = result.content[1] as ImageContent;
+      expect(image.mimeType, 'image/png');
+      expect(image.data, _samplePngBase64);
+      expect(result.structuredContent, {
+        'root': projectRoot.uri,
+        'previewId': 'package:my_app/card.dart::overflowPreview',
+        'name': 'Overflow Card',
+        'renderedWidth': 300.0,
+        'renderedHeight': 120.0,
+        'pixelRatio': 1.0,
+        'imageBase64': _samplePngBase64,
+        'hasErrors': true,
+        'diagnostics': [overflowDiagnostic],
+        'webPreviewUri': 'http://localhost:54321',
+        'livePreviewUrl':
+            'http://localhost:54321/live#embed=1&previewId=package%3Amy_app%2F'
+            'card.dart%3A%3AoverflowPreview',
+        'sidecarUri':
+            'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
+            'previewId=package%3Amy_app%2Fcard.dart%3A%3AoverflowPreview&'
+            'brightness=',
+        'legacySidecarUri':
+            'sidecar://flutter_widget_preview/live?root=%2Fproject&'
+            'previewId=package%3Amy_app%2Fcard.dart%3A%3AoverflowPreview&'
+            'brightness=',
+      });
+    });
 
     test('render_widget_preview omits image when includeImage is false and '
         'returns compileError when syncPreviews fails', () async {
@@ -667,7 +664,7 @@ Found 2 Dart Tooling Daemon instance(s):
         'diagnostics': <Map<String, Object?>>[],
         'webPreviewUri': 'http://localhost:54321',
         'livePreviewUrl':
-            'http://localhost:54321#embed=1&previewId=package%3Amy_app%2F'
+            'http://localhost:54321/live#embed=1&previewId=package%3Amy_app%2F'
             'card.dart%3A%3AcardPreview',
         'sidecarUri':
             'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
@@ -712,7 +709,7 @@ Found 2 Dart Tooling Daemon instance(s):
         ],
         'webPreviewUri': 'http://localhost:54321',
         'livePreviewUrl':
-            'http://localhost:54321#embed=1&previewId=package%3Amy_app%2F'
+            'http://localhost:54321/live#embed=1&previewId=package%3Amy_app%2F'
             'card.dart%3A%3AcardPreview',
         'sidecarUri':
             'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
@@ -3346,7 +3343,7 @@ Found 2 Dart Tooling Daemon instance(s):
       expect(processManager.startedCommands, hasLength(2));
       expect(
         recovered.structuredContent!['livePreviewUrl'],
-        'http://localhost:55555#embed=1&previewId=package%3Amy_app%2F'
+        'http://localhost:55555/live#embed=1&previewId=package%3Amy_app%2F'
         'card.dart%3A%3AcardPreview&brightness=dark',
       );
 
@@ -3710,9 +3707,93 @@ Found 2 Dart Tooling Daemon instance(s):
       expect(html, contains("sendRequest('ui/open-link'"));
       expect(html, contains('livePreviewUrl'));
       expect(html, contains('const url = new URL(base);'));
+      expect(html, contains("url.search = '';"));
+      expect(html, contains("'/live'"));
       expect(html, contains("'embed=1'"));
       expect(html, contains("'textScale='"));
       expect(html, isNot(contains("new URL('/live'")));
+    });
+
+    test('normalizes livePreviewUrl with /live for root, subpath, and '
+        'idempotent /live webPreviewUri values', () async {
+      const previewId = 'package:my_app/card.dart::cardPreview';
+      final cases = <(String webPreviewUri, String expectedBase)>[
+        ('http://localhost:36967', 'http://localhost:36967/live'),
+        ('http://localhost:36967/', 'http://localhost:36967/live'),
+        ('http://localhost:36967/subapp', 'http://localhost:36967/subapp/live'),
+        (
+          'http://localhost:36967/subapp/?foo=1#ignored',
+          'http://localhost:36967/subapp/live',
+        ),
+        ('http://localhost:36967/live', 'http://localhost:36967/live'),
+        ('http://localhost:36967/live/', 'http://localhost:36967/live/'),
+      ];
+
+      for (final (webPreviewUri, expectedBase) in cases) {
+        final dtdBroker = await _FakeDtdBroker.start();
+        try {
+          dtdBroker.registerPreviewSession(
+            previewService: 'widget-preview-live-url',
+            scaffoldService: 'PreviewScaffold-live-url',
+            projectRoot: _projectPath,
+            webPreviewUri: webPreviewUri,
+            onSyncPreviews: (_) => {
+              'type': 'SyncPreviewsResponse',
+              'reloaded': false,
+              'fullRestart': false,
+              'compileSuccess': true,
+              'compileError': null,
+              'errorPreviewCount': 0,
+            },
+            onCapturePreview: (_) => {
+              'type': 'CapturePreviewResponse',
+              'previewId': previewId,
+              'renderedWidth': 200.0,
+              'renderedHeight': 100.0,
+              'pixelRatio': 1.0,
+              'imageBase64': _samplePngBase64,
+              'hasErrors': false,
+              'diagnostics': <Map<String, Object?>>[],
+            },
+          );
+
+          await client.callTool(
+            CallToolRequest(
+              name: DartToolingDaemonSupport.dtdTool.name,
+              arguments: {
+                ParameterNames.command: DtdCommand.connect,
+                ParameterNames.uri: dtdBroker.uri.toString(),
+              },
+            ),
+          );
+
+          final result = await client.callTool(
+            CallToolRequest(
+              name: ToolNames.renderWidgetPreview.name,
+              arguments: {
+                ParameterNames.root: projectRoot.uri,
+                ParameterNames.previewId: previewId,
+              },
+            ),
+          );
+          expect(result.isError, isFalse, reason: webPreviewUri);
+          expect(
+            result.structuredContent!['livePreviewUrl'],
+            '$expectedBase#embed=1&previewId='
+            'package%3Amy_app%2Fcard.dart%3A%3AcardPreview',
+            reason: webPreviewUri,
+          );
+
+          await client.callTool(
+            CallToolRequest(
+              name: DartToolingDaemonSupport.dtdTool.name,
+              arguments: {ParameterNames.command: DtdCommand.disconnect},
+            ),
+          );
+        } finally {
+          await dtdBroker.close();
+        }
+      }
     });
   });
 }
@@ -3801,6 +3882,7 @@ final class _FakeDtdBroker {
     _ServiceMethodHandler? onListPreviews,
     _ServiceMethodHandler? onSyncPreviews,
     String scaffoldStream = 'WidgetPreviewScaffold',
+    String webPreviewUri = 'http://localhost:54321',
   }) {
     registerServiceMethod(
       previewService,
@@ -3812,7 +3894,7 @@ final class _FakeDtdBroker {
         'previewService': previewService,
         'scaffoldService': scaffoldService,
         'scaffoldStream': scaffoldStream,
-        'webPreviewUri': 'http://localhost:54321',
+        'webPreviewUri': webPreviewUri,
         'scaffoldConnected': isScaffoldConnected?.call() ?? true,
       },
     );

@@ -4204,442 +4204,156 @@ window.addEventListener('message', (ev) => {
       }
     });
 
-    test('save_widget_preview_selection registers app-only visibility, syncs '
-        'metadata to DTD setSelection, and exposes JSON + PNG blobs on '
-        'widget-preview://selection/latest', () async {
-      final toolsResult = await client.listTools(ListToolsRequest());
-      final saveTool = toolsResult.tools.singleWhere(
-        (tool) => tool.name == ToolNames.saveWidgetPreviewSelection.name,
-      );
-      expect((saveTool as Map<String, Object?>)['_meta'], {
-        'ui': {
-          'visibility': ['app'],
-        },
-      });
-
-      final resourcesResult = await client.listResources(
-        ListResourcesRequest(),
-      );
-      final selectionResource = resourcesResult.resources.singleWhere(
-        (resource) =>
-            resource.uri == WidgetPreviewSupport.widgetPreviewSelectionUri,
-      );
-      expect(selectionResource.uri, 'widget-preview://selection/latest');
-      expect(selectionResource.mimeType, 'application/json');
-
-      // Empty read before any selections are saved.
-      final initialRead = await client.readResource(
-        ReadResourceRequest(
-          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
-        ),
-      );
-      expect(initialRead.contents, hasLength(1));
-      final initialJson =
-          jsonDecode((initialRead.contents.single as TextResourceContents).text)
-              as Map<String, Object?>;
-      expect(initialJson['count'], 0);
-      expect(initialJson['selections'], isEmpty);
-
-      // 1. Older DTD session without `setSelection` (-32601) is ignored
-      //    gracefully without failing `save_widget_preview_selection`.
-      final legacyDtd = await _FakeDtdBroker.start();
-      addTearDown(legacyDtd.close);
-      legacyDtd.registerPreviewSession(
-        previewService: 'widget-preview-older-sel',
-        scaffoldService: 'PreviewScaffold-older-sel',
-        projectRoot: _projectPath,
-      );
-      await client.callTool(
-        CallToolRequest(
-          name: DartToolingDaemonSupport.dtdTool.name,
-          arguments: {
-            ParameterNames.command: DtdCommand.connect,
-            ParameterNames.uri: legacyDtd.uri.toString(),
-          },
-        ),
-      );
-
-      final firstSave = await client.callTool(
-        CallToolRequest(
-          name: ToolNames.saveWidgetPreviewSelection.name,
-          arguments: {
-            ParameterNames.projectRoot: projectRoot.uri,
-            ParameterNames.selections: [
-              {
-                'id': 'sel-1',
-                'index': 1,
-                'kind': 'region',
-                'previewId': 'package:my_app/card.dart::cardPreview',
-                'previewName': 'Card',
-                'x': 20,
-                'y': 10,
-                'width': 180,
-                'height': 64,
-                'previewWidth': 320,
-                'previewHeight': 240,
-                'brightness': 'dark',
-                'textScale': 1.3,
-                'zoom': 2.0,
-                'croppedImageBase64': _samplePngBase64,
-              },
-              {
-                'id': 'sel-2',
-                'index': 2,
-                'kind': 'point',
-                'previewId': 'package:my_app/card.dart::cardPreview',
-                'x': 42,
-                'y': 18,
-                'width': 0,
-                'height': 0,
-                'previewWidth': 320,
-                'previewHeight': 240,
-                'brightness': 'dark',
-                'textScale': 1.3,
-                'zoom': 2.0,
-              },
-              {
-                'id': 'sel-3',
-                'index': 3,
-                'kind': 'region',
-                'previewId': 'package:my_app/other.dart::otherPreview',
-                'x': 5,
-                'y': 6,
-                'width': 30,
-                'height': 20,
-                'previewWidth': 100,
-                'previewHeight': 80,
-                'brightness': 'default',
-              },
-            ],
-          },
-        ),
-      );
-      expect(firstSave.isError, isNot(true));
-      expect(firstSave.structuredContent!['count'], 3);
-      expect(firstSave.structuredContent!['cropCount'], 1);
-
-      final savedRead = await client.readResource(
-        ReadResourceRequest(
-          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
-        ),
-      );
-      expect(savedRead.contents, hasLength(2));
-      expect(savedRead.contents[0].isText, isTrue);
-      expect(savedRead.contents[1].isBlob, isTrue);
-
-      final textPart = savedRead.contents[0] as TextResourceContents;
-      expect(textPart.uri, 'widget-preview://selection/latest');
-      expect(textPart.mimeType, 'application/json');
-      final decoded = jsonDecode(textPart.text) as Map<String, Object?>;
-      expect(decoded['count'], 3);
-      expect(decoded['updatedAt'], isA<String>());
-      expect(decoded['projectRoot'], _projectPath);
-      final savedSelections = (decoded['selections'] as List<Object?>)
-          .cast<Map<String, Object?>>();
-      expect(savedSelections, hasLength(3));
-      expect(
-        savedSelections[0].containsKey('croppedImageBase64'),
-        isFalse,
-        reason: 'JSON metadata must omit raw croppedImageBase64',
-      );
-      expect(savedSelections[0]['x'], 20);
-      expect(savedSelections[0]['y'], 10);
-      expect(savedSelections[0]['width'], 180);
-      expect(savedSelections[0]['height'], 64);
-      expect(
-        savedSelections[0]['cropUri'],
-        'widget-preview://selection/latest#crop-1',
-      );
-      expect(savedSelections[1]['kind'], 'point');
-      expect(savedSelections[1]['x'], 42);
-      expect(savedSelections[1]['y'], 18);
-      expect(savedSelections[2].containsKey('cropUri'), isFalse);
-
-      final blobPart = savedRead.contents[1] as BlobResourceContents;
-      expect(blobPart.uri, 'widget-preview://selection/latest#crop-1');
-      expect(blobPart.mimeType, 'image/png');
-      expect(blobPart.blob, _samplePngBase64);
-
-      await client.callTool(
-        CallToolRequest(
-          name: DartToolingDaemonSupport.dtdTool.name,
-          arguments: {ParameterNames.command: DtdCommand.disconnect},
-        ),
-      );
-
-      // 2. Active DTD session supporting `setSelection` and `getSelection`
-      //    stamps its own later broker-side `updatedAt` in `setSelection`,
-      //    echoes the non-image metadata from `getSelection`, preserves local
-      //    PNG crops on subsequent reads without running DTD `--list` scans,
-      //    and supersedes local state only when a newer unacknowledged `/live`
-      //    selection arrives.
-      final liveDtd = await _FakeDtdBroker.start();
-      addTearDown(liveDtd.close);
-      final receivedSetSelectionCalls = <Map<String, Object?>>[];
-      Map<String, Object?>? liveSelectionState;
-      liveDtd
-        ..registerPreviewSession(
-          previewService: 'widget-preview-live-sel',
-          scaffoldService: 'PreviewScaffold-live-sel',
-          projectRoot: _projectPath,
-        )
-        ..registerServiceMethod('widget-preview-live-sel', 'setSelection', (
-          params,
-        ) {
-          receivedSetSelectionCalls.add(params);
-          final selections =
-              (params['selections'] as List<Object?>?) ?? const <Object?>[];
-          final brokerUpdatedAt = DateTime.now()
-              .toUtc()
-              .add(const Duration(minutes: 1))
-              .toIso8601String();
-          liveSelectionState = {
-            'type': 'WidgetPreviewSelection',
-            'selections': selections,
-            'count': selections.length,
-            'updatedAt': brokerUpdatedAt,
-          };
-          return {
-            'type': 'Success',
-            'count': selections.length,
-            'updatedAt': brokerUpdatedAt,
-          };
-        })
-        ..registerServiceMethod(
-          'widget-preview-live-sel',
-          'getSelection',
-          (_) => liveSelectionState ?? {'type': 'WidgetPreviewSelection'},
+    test(
+      'save_widget_preview_selection registers app-only visibility and '
+      'exposes JSON + PNG blobs on widget-preview://selection/latest',
+      () async {
+        final toolsResult = await client.listTools(ListToolsRequest());
+        final saveTool = toolsResult.tools.singleWhere(
+          (tool) => tool.name == ToolNames.saveWidgetPreviewSelection.name,
         );
-
-      await client.callTool(
-        CallToolRequest(
-          name: DartToolingDaemonSupport.dtdTool.name,
-          arguments: {
-            ParameterNames.command: DtdCommand.connect,
-            ParameterNames.uri: liveDtd.uri.toString(),
+        expect((saveTool as Map<String, Object?>)['_meta'], {
+          'ui': {
+            'visibility': ['app'],
           },
-        ),
-      );
+        });
 
-      processManager.ranCommands.clear();
-      final syncedSave = await client.callTool(
-        CallToolRequest(
-          name: ToolNames.saveWidgetPreviewSelection.name,
-          arguments: {
-            ParameterNames.projectRoot: projectRoot.uri,
-            ParameterNames.selections: [
-              {
-                'kind': 'region',
-                'previewId': 'package:my_app/card.dart::cardPreview',
-                'x': 12,
-                'y': 14,
-                'width': 60,
-                'height': 40,
-                'previewWidth': 300,
-                'previewHeight': 200,
-                'croppedImageBase64': _samplePngBase64,
-              },
-            ],
-          },
-        ),
-      );
-      expect(syncedSave.isError, isNot(true));
-      expect(receivedSetSelectionCalls, hasLength(1));
-      final forwardedSelections =
-          (receivedSetSelectionCalls.single['selections'] as List<Object?>)
-              .cast<Map<String, Object?>>();
-      expect(forwardedSelections.single['id'], 'sel-1');
-      expect(
-        forwardedSelections.single.containsKey('croppedImageBase64'),
-        isFalse,
-      );
+        final resourcesResult = await client.listResources(
+          ListResourcesRequest(),
+        );
+        final selectionResource = resourcesResult.resources.singleWhere(
+          (resource) =>
+              resource.uri == WidgetPreviewSupport.widgetPreviewSelectionUri,
+        );
+        expect(selectionResource.uri, 'widget-preview://selection/latest');
+        expect(selectionResource.mimeType, 'application/json');
 
-      // Reading `widget-preview://selection/latest` while `getSelection` echoes
-      // the broker-acknowledged `setSelection` payload MUST preserve the local
-      // PNG crop blob AND skip `dart tooling-daemon --list` discovery.
-      final readAfterBrokerEcho = await client.readResource(
-        ReadResourceRequest(
-          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
-        ),
-      );
-      expect(processManager.ranCommands, isEmpty);
-      expect(readAfterBrokerEcho.contents, hasLength(2));
-      final echoDecoded =
-          jsonDecode(
-                (readAfterBrokerEcho.contents[0] as TextResourceContents).text,
-              )
-              as Map<String, Object?>;
-      final echoSelections = (echoDecoded['selections'] as List<Object?>)
-          .cast<Map<String, Object?>>();
-      expect(echoSelections.single['hasCrop'], isTrue);
-      expect(
-        echoSelections.single['cropUri'],
-        'widget-preview://selection/latest#crop-1',
-      );
-      final echoBlob = readAfterBrokerEcho.contents[1] as BlobResourceContents;
-      expect(echoBlob.uri, 'widget-preview://selection/latest#crop-1');
-      expect(echoBlob.blob, _samplePngBase64);
+        // Empty read before any selections are saved.
+        final initialRead = await client.readResource(
+          ReadResourceRequest(
+            uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+          ),
+        );
+        expect(initialRead.contents, hasLength(1));
+        final initialJson =
+            jsonDecode(
+                  (initialRead.contents.single as TextResourceContents).text,
+                )
+                as Map<String, Object?>;
+        expect(initialJson['count'], 0);
+        expect(initialJson['selections'], isEmpty);
 
-      // Simulate a newer unacknowledged selection coming from `/live` over DTD.
-      final futureUpdatedAt = DateTime.now()
-          .toUtc()
-          .add(const Duration(minutes: 5))
-          .toIso8601String();
-      liveSelectionState = {
-        'type': 'WidgetPreviewSelection',
-        'updatedAt': futureUpdatedAt,
-        'selections': [
-          {
-            'id': 'sel-1',
-            'index': 1,
-            'kind': 'region',
-            'previewId': 'package:my_app/live.dart::liveHero',
-            'previewName': 'Live Hero',
-            'x': 50,
-            'y': 25,
-            'width': 140,
-            'height': 90,
-            'previewWidth': 400,
-            'previewHeight': 300,
-            'brightness': 'light',
-            'textScale': 1.0,
-            'zoom': 1.5,
-            'widgets': [
-              {
-                'widget': 'FilledButton',
-                'text': 'Upgrade',
-                'x': 52,
-                'y': 28,
-                'width': 120,
-                'height': 40,
-              },
-            ],
-          },
-        ],
-      };
+        final firstSave = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.saveWidgetPreviewSelection.name,
+            arguments: {
+              ParameterNames.projectRoot: projectRoot.uri,
+              ParameterNames.selections: [
+                {
+                  'id': 'sel-1',
+                  'index': 1,
+                  'kind': 'region',
+                  'previewId': 'package:my_app/card.dart::cardPreview',
+                  'previewName': 'Card',
+                  'x': 20,
+                  'y': 10,
+                  'width': 180,
+                  'height': 64,
+                  'previewWidth': 320,
+                  'previewHeight': 240,
+                  'brightness': 'dark',
+                  'textScale': 1.3,
+                  'zoom': 2.0,
+                  'croppedImageBase64': _samplePngBase64,
+                },
+                {
+                  'id': 'sel-2',
+                  'index': 2,
+                  'kind': 'point',
+                  'previewId': 'package:my_app/card.dart::cardPreview',
+                  'x': 42,
+                  'y': 18,
+                  'width': 0,
+                  'height': 0,
+                  'previewWidth': 320,
+                  'previewHeight': 240,
+                  'brightness': 'dark',
+                  'textScale': 1.3,
+                  'zoom': 2.0,
+                },
+                {
+                  'id': 'sel-3',
+                  'index': 3,
+                  'kind': 'region',
+                  'previewId': 'package:my_app/other.dart::otherPreview',
+                  'x': 5,
+                  'y': 6,
+                  'width': 30,
+                  'height': 20,
+                  'previewWidth': 100,
+                  'previewHeight': 80,
+                  'brightness': 'default',
+                },
+              ],
+            },
+          ),
+        );
+        expect(firstSave.isError, isNot(true));
+        expect(firstSave.structuredContent!['count'], 3);
+        expect(firstSave.structuredContent!['cropCount'], 1);
 
-      final liveRead = await client.readResource(
-        ReadResourceRequest(
-          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
-        ),
-      );
-      expect(processManager.ranCommands, isEmpty);
-      expect(liveRead.contents, hasLength(1));
-      final liveDecoded =
-          jsonDecode((liveRead.contents.single as TextResourceContents).text)
-              as Map<String, Object?>;
-      expect(liveDecoded['updatedAt'], futureUpdatedAt);
-      expect(liveDecoded['projectRoot'], _projectPath);
-      expect(liveDecoded['count'], 1);
-      final liveSelections = (liveDecoded['selections'] as List<Object?>)
-          .cast<Map<String, Object?>>();
-      expect(
-        liveSelections.single['previewId'],
-        'package:my_app/live.dart::liveHero',
-      );
-      expect(liveSelections.single['width'], 140);
-      expect(liveSelections.single['height'], 90);
-      final liveWidgets = (liveSelections.single['widgets'] as List<Object?>)
-          .cast<Map<String, Object?>>();
-      expect(liveWidgets.single['widget'], 'FilledButton');
-      expect(liveWidgets.single['text'], 'Upgrade');
+        final savedRead = await client.readResource(
+          ReadResourceRequest(
+            uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+          ),
+        );
+        expect(savedRead.contents, hasLength(2));
+        expect(savedRead.contents[0].isText, isTrue);
+        expect(savedRead.contents[1].isBlob, isTrue);
 
-      // When `/live` selection is cleared, the non-mutated local snapshot and
-      // its PNG crop remain intact in memory.
-      liveSelectionState = null;
-      final restoredLocalRead = await client.readResource(
-        ReadResourceRequest(
-          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
-        ),
-      );
-      expect(restoredLocalRead.contents, hasLength(2));
-      expect(
-        (restoredLocalRead.contents[1] as BlobResourceContents).blob,
-        _samplePngBase64,
-      );
-    });
+        final textPart = savedRead.contents[0] as TextResourceContents;
+        expect(textPart.uri, 'widget-preview://selection/latest');
+        expect(textPart.mimeType, 'application/json');
+        final decoded = jsonDecode(textPart.text) as Map<String, Object?>;
+        expect(decoded['count'], 3);
+        expect(decoded['updatedAt'], isA<String>());
+        expect(decoded['projectRoot'], _projectPath);
+        final savedSelections = (decoded['selections'] as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(savedSelections, hasLength(3));
+        expect(
+          savedSelections[0].containsKey('croppedImageBase64'),
+          isFalse,
+          reason: 'JSON metadata must omit raw croppedImageBase64',
+        );
+        expect(savedSelections[0]['x'], 20);
+        expect(savedSelections[0]['y'], 10);
+        expect(savedSelections[0]['width'], 180);
+        expect(savedSelections[0]['height'], 64);
+        expect(savedSelections[0]['hasCrop'], isTrue);
+        expect(
+          savedSelections[0]['cropUri'],
+          'widget-preview://selection/latest#crop-1',
+        );
+        expect(savedSelections[1]['kind'], 'point');
+        expect(savedSelections[1]['x'], 42);
+        expect(savedSelections[1]['y'], 18);
+        expect(savedSelections[2].containsKey('cropUri'), isFalse);
 
-    test('save_widget_preview_selection isolates multi-project DTD sessions '
+        final blobPart = savedRead.contents[1] as BlobResourceContents;
+        expect(blobPart.uri, 'widget-preview://selection/latest#crop-1');
+        expect(blobPart.mimeType, 'image/png');
+        expect(blobPart.blob, _samplePngBase64);
+      },
+    );
+
+    test('save_widget_preview_selection isolates multi-project snapshots '
         'and validates malformed or oversized inputs', () async {
       final otherRoot = testHarness.rootForPath(_otherProjectPath);
       testHarness.mcpClient.addRoot(otherRoot);
 
-      final dtdA = await _FakeDtdBroker.start();
-      final dtdB = await _FakeDtdBroker.start();
-      addTearDown(dtdA.close);
-      addTearDown(dtdB.close);
-
-      var setCallsA = 0;
-      var setCallsB = 0;
-      final remoteBTime = DateTime.now()
-          .toUtc()
-          .add(const Duration(minutes: 10))
-          .toIso8601String();
-
-      dtdA
-        ..registerPreviewSession(
-          previewService: 'widget-preview-proj-a',
-          scaffoldService: 'PreviewScaffold-proj-a',
-          projectRoot: _projectPath,
-        )
-        ..registerServiceMethod('widget-preview-proj-a', 'setSelection', (_) {
-          setCallsA++;
-          return {'type': 'Success', 'updatedAt': remoteBTime};
-        })
-        ..registerServiceMethod(
-          'widget-preview-proj-a',
-          'getSelection',
-          (_) => {'type': 'WidgetPreviewSelection'},
-        );
-
-      dtdB
-        ..registerPreviewSession(
-          previewService: 'widget-preview-proj-b',
-          scaffoldService: 'PreviewScaffold-proj-b',
-          projectRoot: _otherProjectPath,
-        )
-        ..registerServiceMethod('widget-preview-proj-b', 'setSelection', (_) {
-          setCallsB++;
-          return {'type': 'Success', 'updatedAt': remoteBTime};
-        })
-        ..registerServiceMethod(
-          'widget-preview-proj-b',
-          'getSelection',
-          (_) => {
-            'type': 'WidgetPreviewSelection',
-            'updatedAt': remoteBTime,
-            'selections': [
-              {
-                'id': 'sel-1',
-                'index': 1,
-                'kind': 'point',
-                'previewId': 'package:other/leak.dart::leakedPreview',
-                'x': 9,
-                'y': 9,
-                'width': 0,
-                'height': 0,
-                'previewWidth': 100,
-                'previewHeight': 100,
-              },
-            ],
-          },
-        );
-
-      for (final broker in [dtdA, dtdB]) {
-        await client.callTool(
-          CallToolRequest(
-            name: DartToolingDaemonSupport.dtdTool.name,
-            arguments: {
-              ParameterNames.command: DtdCommand.connect,
-              ParameterNames.uri: broker.uri.toString(),
-            },
-          ),
-        );
-      }
-
-      // 1. With 2 workspace roots and `projectRoot` omitted, neither DTD
-      //    receives `setSelection` and reading does not leak from the other
-      //    project.
+      // 1. With 2 workspace roots and `projectRoot` omitted, the snapshot is
+      //    stored unscoped with `projectRoot: null`.
       final unscopedSave = await client.callTool(
         CallToolRequest(
           name: ToolNames.saveWidgetPreviewSelection.name,
@@ -4658,8 +4372,6 @@ window.addEventListener('message', (ev) => {
         ),
       );
       expect(unscopedSave.isError, isNot(true));
-      expect(setCallsA, 0);
-      expect(setCallsB, 0);
 
       final unscopedRead = await client.readResource(
         ReadResourceRequest(
@@ -4679,10 +4391,8 @@ window.addEventListener('message', (ev) => {
         'package:my_app/local.dart::localPin',
       );
 
-      // 2. Explicit `projectRoot` targets ONLY project A's DTD, ignores
-      //    project B's DTD on both save and read, and stores snapshots per
-      //    project root so saving for project B does not overwrite project A's
-      //    crops.
+      // 2. Explicit `projectRoot` stores snapshots per project root so saving
+      //    for project B does not overwrite project A's crops.
       final scopedSave = await client.callTool(
         CallToolRequest(
           name: ToolNames.saveWidgetPreviewSelection.name,
@@ -4705,8 +4415,6 @@ window.addEventListener('message', (ev) => {
         ),
       );
       expect(scopedSave.isError, isNot(true));
-      expect(setCallsA, 1);
-      expect(setCallsB, 0);
 
       final scopedRead = await client.readResource(
         ReadResourceRequest(
@@ -4744,8 +4452,6 @@ window.addEventListener('message', (ev) => {
         ),
       );
       expect(saveForProjectB.isError, isNot(true));
-      expect(setCallsA, 1);
-      expect(setCallsB, 1);
 
       // Removing `otherRoot` narrows back to project A; project A's stored
       // snapshot and PNG crop are preserved intact.

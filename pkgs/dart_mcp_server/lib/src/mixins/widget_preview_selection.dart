@@ -10,7 +10,6 @@ const _countKey = 'count';
 const _cropCountKey = 'cropCount';
 const _croppedImageBase64Key = 'croppedImageBase64';
 const _cropUriKey = 'cropUri';
-const _getSelectionMethod = 'getSelection';
 const _hasCropKey = 'hasCrop';
 const _indexKey = 'index';
 const _jsonMimeType = 'application/json';
@@ -25,7 +24,6 @@ const _previewNameKey = 'previewName';
 const _previewWidthKey = 'previewWidth';
 const _regionKind = 'region';
 const _selectionIdPrefix = 'sel-';
-const _setSelectionMethod = 'setSelection';
 const _textKey = 'text';
 const _updatedAtKey = 'updatedAt';
 const _visibilityKey = 'visibility';
@@ -44,12 +42,6 @@ const _pngSignatureBytes = <int>[
   0x1A,
   0x0A,
 ];
-
-typedef _KnownPreviewServiceTarget = ({
-  DartToolingDaemon dtd,
-  Set<String> methods,
-  String previewService,
-});
 
 extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
   Future<CallToolResult> _saveWidgetPreviewSelection(
@@ -92,27 +84,15 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
     if (errorResult != null) {
       return errorResult;
     }
-    final resolvedProjectRoot = normalizedRoot;
+
     final updatedAt = DateTime.now().toUtc().toIso8601String();
-
-    final acknowledgedTimestamps = resolvedProjectRoot == null
-        ? const <String>{}
-        : await _syncSelectionToActiveDtdSessions(
-            metadataSelections: [
-              for (final entry in entries) entry.dtdMetadata,
-            ],
-            normalizedProjectRoot: resolvedProjectRoot,
-            updatedAt: updatedAt,
-          );
-
     final snapshot = _StoredPreviewSelectionSnapshot(
-      acknowledgedDtdUpdatedAtValues: acknowledgedTimestamps,
       entries: entries,
-      projectRoot: resolvedProjectRoot,
+      projectRoot: normalizedRoot,
       updatedAt: updatedAt,
     );
-    if (resolvedProjectRoot != null) {
-      final rootKey = _rootCacheKey(resolvedProjectRoot);
+    if (normalizedRoot != null) {
+      final rootKey = _rootCacheKey(normalizedRoot);
       _selectionSnapshotsByRootKey[rootKey] = snapshot;
       _lastSelectionRootKey = rootKey;
     } else {
@@ -127,7 +107,7 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
       _countKey: entries.length,
       _cropCountKey: cropCount,
       _updatedAtKey: updatedAt,
-      _projectRootKey: ?resolvedProjectRoot,
+      _projectRootKey: ?normalizedRoot,
     };
     return CallToolResult(
       content: [Content.text(text: jsonEncode(resultMap))],
@@ -140,68 +120,48 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
   /// Root lookup order:
   /// 1. Single active workspace root (if `roots` has length 1).
   /// 2. Last explicitly saved project root.
-  /// 3. Unscoped multi-root snapshot (skips DTD queries to avoid cross-project
-  ///    leaks).
+  /// 3. Unscoped multi-root snapshot.
   Future<ReadResourceResult> _readWidgetPreviewSelectionResource(
     ReadResourceRequest request,
   ) async {
     final singleKnownRoot = await _tryResolveSingleKnownRootPath();
-    final _StoredPreviewSelectionSnapshot? localSnapshot;
-    final String? targetProjectRoot;
+    final _StoredPreviewSelectionSnapshot? snapshot;
     if (singleKnownRoot != null) {
-      final rootKey = _rootCacheKey(singleKnownRoot);
-      localSnapshot = _selectionSnapshotsByRootKey[rootKey];
-      targetProjectRoot = localSnapshot?.projectRoot ?? singleKnownRoot;
+      snapshot = _selectionSnapshotsByRootKey[_rootCacheKey(singleKnownRoot)];
     } else if (_lastSelectionRootKey case final String rootKey) {
-      localSnapshot = _selectionSnapshotsByRootKey[rootKey];
-      targetProjectRoot = localSnapshot?.projectRoot;
+      snapshot = _selectionSnapshotsByRootKey[rootKey];
     } else {
-      localSnapshot = _unscopedSelectionSnapshot;
-      targetProjectRoot = null;
+      snapshot = _unscopedSelectionSnapshot;
     }
 
-    final remoteSnapshot = targetProjectRoot == null
-        ? null
-        : await _fetchNewestKnownDtdSelectionSnapshot(
-            normalizedProjectRoot: targetProjectRoot,
-          );
-    final selectedSnapshot =
-        remoteSnapshot != null &&
-            _isRemoteSnapshotNewer(
-              localSnapshot: localSnapshot,
-              remoteSnapshot: remoteSnapshot,
-            )
-        ? remoteSnapshot
-        : localSnapshot;
-
-    final entries =
-        selectedSnapshot?.entries ?? const <_StoredPreviewSelectionEntry>[];
+    final entries = snapshot?.entries ?? const <_StoredPreviewSelectionEntry>[];
     final jsonPayload = <String, Object?>{
       _countKey: entries.length,
-      _updatedAtKey: ?selectedSnapshot?.updatedAt,
-      _projectRootKey: ?selectedSnapshot?.projectRoot,
+      _updatedAtKey: ?snapshot?.updatedAt,
+      _projectRootKey: ?snapshot?.projectRoot,
       ParameterNames.selections: [
         for (final entry in entries) entry.resourceJson,
       ],
     };
 
-    final contents = <ResourceContents>[
-      TextResourceContents(
-        uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
-        mimeType: _jsonMimeType,
-        text: jsonEncode(jsonPayload),
-      ),
-      for (final entry in entries)
-        if (entry.croppedImageBase64 case final String cropBlob)
-          BlobResourceContents(
-            uri:
-                '${WidgetPreviewSupport.widgetPreviewSelectionUri}'
-                '#crop-${entry.index}',
-            mimeType: _pngMimeType,
-            blob: cropBlob,
-          ),
-    ];
-    return ReadResourceResult(contents: contents);
+    return ReadResourceResult(
+      contents: [
+        TextResourceContents(
+          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+          mimeType: _jsonMimeType,
+          text: jsonEncode(jsonPayload),
+        ),
+        for (final entry in entries)
+          if (entry.croppedImageBase64 case final String cropBlob)
+            BlobResourceContents(
+              uri:
+                  '${WidgetPreviewSupport.widgetPreviewSelectionUri}'
+                  '#crop-${entry.index}',
+              mimeType: _pngMimeType,
+              blob: cropBlob,
+            ),
+      ],
+    );
   }
 
   Future<({CallToolResult? errorResult, String? normalizedRoot})>
@@ -246,16 +206,11 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
   }
 
   Future<String?> _tryResolveSingleKnownRootPath() async {
-    final paths = await _approvedKnownRootPaths();
-    return paths.length == 1 ? paths.single : null;
-  }
-
-  Future<List<String>> _approvedKnownRootPaths() async {
     final List<Root> currentKnownRoots;
     try {
       currentKnownRoots = await roots;
     } on Object {
-      return const <String>[];
+      return null;
     }
     final isWindowsStyle = fileSystem.path.style == p.Style.windows;
     final resolvedPaths = <String>[];
@@ -270,283 +225,13 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
         resolvedPaths.add(_normalizeProjectRoot(path));
       }
     }
-    return resolvedPaths;
-  }
-
-  Future<List<_KnownPreviewServiceTarget>> _knownPreviewServiceTargets({
-    required String targetRootKey,
-  }) async {
-    final targets = <_KnownPreviewServiceTarget>[];
-    for (final MapEntry(key: rootKey, value: headless)
-        in _headlessSessions.entries) {
-      if (headless.disposed || headless.dtd.isClosed) continue;
-      if (rootKey != targetRootKey) continue;
-      targets.add((
-        dtd: headless.dtd,
-        methods: const <String>{},
-        previewService: headless.previewService,
-      ));
-    }
-
-    final openDtds = [
-      for (final dtd in _connectedDtds)
-        if (!dtd.isClosed) dtd,
-    ];
-    final matchedGroups = await Future.wait(
-      openDtds.map(
-        (dtd) => _matchingPreviewServices(dtd, targetRootKey: targetRootKey),
-      ),
-    );
-    for (final group in matchedGroups) {
-      targets.addAll(group);
-    }
-    return targets;
-  }
-
-  Future<List<_KnownPreviewServiceTarget>> _matchingPreviewServices(
-    DartToolingDaemon dtd, {
-    required String targetRootKey,
-  }) async {
-    final RegisteredServicesResponse registered;
-    try {
-      registered = await dtd.getRegisteredServices().timeout(rpcTimeout);
-    } on Object {
-      return const <_KnownPreviewServiceTarget>[];
-    }
-
-    final candidates = [
-      for (final service in registered.clientServices)
-        if (_isWidgetPreviewServiceName(service.name)) service,
-    ];
-    final rootedPairs = await Future.wait(
-      candidates.map(
-        (service) async => (
-          service,
-          await _tryReadServiceProjectRoot(
-            dtd,
-            hasGetServiceInfo:
-                service.methods.isEmpty ||
-                service.methods.containsKey(_getServiceInfoMethod),
-            serviceName: service.name,
-          ),
-        ),
-      ),
-    );
-
-    return [
-      for (final (service, serviceRoot) in rootedPairs)
-        if (serviceRoot != null &&
-            _rootCacheKey(_normalizeProjectRoot(serviceRoot)) == targetRootKey)
-          (
-            dtd: dtd,
-            methods: service.methods.keys.toSet(),
-            previewService: service.name,
-          ),
-    ];
-  }
-
-  Future<Set<String>> _syncSelectionToActiveDtdSessions({
-    required List<Map<String, Object?>> metadataSelections,
-    required String normalizedProjectRoot,
-    required String updatedAt,
-  }) async {
-    final targetRootKey = _rootCacheKey(normalizedProjectRoot);
-    final params = <String, Object?>{
-      _projectRootKey: normalizedProjectRoot,
-      _updatedAtKey: updatedAt,
-      ParameterNames.selections: metadataSelections,
-    };
-
-    final knownTargets = await _knownPreviewServiceTargets(
-      targetRootKey: targetRootKey,
-    );
-    if (knownTargets.isEmpty) {
-      return const <String>{};
-    }
-
-    final ackResults = await Future.wait(
-      knownTargets.map(
-        (target) => _callSetSelectionBestEffort(
-          dtd: target.dtd,
-          params: params,
-          previewService: target.previewService,
-        ),
-      ),
-    );
-    return ackResults.nonNulls.toSet();
-  }
-
-  Future<String?> _callSetSelectionBestEffort({
-    required DartToolingDaemon dtd,
-    required Map<String, Object?> params,
-    required String previewService,
-  }) async {
-    try {
-      final response = await dtd
-          .call(previewService, _setSelectionMethod, params: params)
-          .timeout(rpcTimeout);
-      return switch (response.result[_updatedAtKey]) {
-        final String ack when ack.isNotEmpty => ack,
-        _ => null,
-      };
-    } on RpcException catch (e) {
-      if (e.code != RpcErrorCodes.kMethodNotFound) {
-        log(
-          LoggingLevel.debug,
-          '$previewService.$_setSelectionMethod failed (${e.code}): '
-          '${e.message}',
-        );
-      }
-    } on Object catch (e) {
-      log(
-        LoggingLevel.debug,
-        '$previewService.$_setSelectionMethod failed: $e',
-      );
-    }
-    return null;
-  }
-
-  /// Queries already-known headless and connected DTD preview sessions for
-  /// [normalizedProjectRoot] without spawning subprocesses or mutating state.
-  Future<_StoredPreviewSelectionSnapshot?>
-  _fetchNewestKnownDtdSelectionSnapshot({
-    required String normalizedProjectRoot,
-  }) async {
-    final targetRootKey = _rootCacheKey(normalizedProjectRoot);
-    final knownTargets = await _knownPreviewServiceTargets(
-      targetRootKey: targetRootKey,
-    );
-    if (knownTargets.isEmpty) return null;
-
-    final candidates = await Future.wait(
-      knownTargets.map((target) async {
-        if (target.methods.isNotEmpty &&
-            !target.methods.contains(_getSelectionMethod)) {
-          return null;
-        }
-        return _tryReadSelectionFromService(
-          dtd: target.dtd,
-          normalizedProjectRoot: normalizedProjectRoot,
-          previewService: target.previewService,
-        );
-      }),
-    );
-
-    _StoredPreviewSelectionSnapshot? newest;
-    for (final candidate in candidates) {
-      if (candidate != null &&
-          _isRemoteSnapshotNewer(
-            localSnapshot: newest,
-            remoteSnapshot: candidate,
-          )) {
-        newest = candidate;
-      }
-    }
-    return newest;
-  }
-
-  Future<_StoredPreviewSelectionSnapshot?> _tryReadSelectionFromService({
-    required DartToolingDaemon dtd,
-    required String normalizedProjectRoot,
-    required String previewService,
-  }) async {
-    final DTDResponse response;
-    try {
-      response = await dtd
-          .call(previewService, _getSelectionMethod)
-          .timeout(rpcTimeout);
-    } on RpcException {
-      return null;
-    } on Object catch (e) {
-      log(
-        LoggingLevel.debug,
-        '$previewService.$_getSelectionMethod failed: $e',
-      );
-      return null;
-    }
-
-    final rawUpdatedAt = response.result[_updatedAtKey];
-    if (rawUpdatedAt is! String || rawUpdatedAt.isEmpty) {
-      return null;
-    }
-    if (DateTime.tryParse(rawUpdatedAt) == null) {
-      return null;
-    }
-    final rawSelections = switch (response.result[ParameterNames.selections]) {
-      final List<Object?> items => items,
-      _ => const <Object?>[],
-    };
-    final (:entries, :errorMessage) = _parseSelectionEntries(rawSelections);
-    if (errorMessage != null) {
-      return null;
-    }
-    return _StoredPreviewSelectionSnapshot(
-      entries: entries,
-      projectRoot: normalizedProjectRoot,
-      updatedAt: rawUpdatedAt,
-    );
-  }
-
-  Future<String?> _tryReadServiceProjectRoot(
-    DartToolingDaemon dtd, {
-    required bool hasGetServiceInfo,
-    required String serviceName,
-  }) async {
-    if (!hasGetServiceInfo) {
-      return null;
-    }
-    try {
-      final info = await dtd
-          .call(serviceName, _getServiceInfoMethod)
-          .timeout(rpcTimeout);
-      final root = info.result[_projectRootKey];
-      return root is String && root.isNotEmpty ? root : null;
-    } on Object {
-      return null;
-    }
+    return resolvedPaths.length == 1 ? resolvedPaths.single : null;
   }
 }
 
 CallToolResult _selectionArgumentError(String message) =>
     CallToolResult(content: [Content.text(text: message)], isError: true)
       ..failureReason = CallToolFailureReason.argumentError;
-
-/// Returns `true` when [remoteSnapshot] from DTD `getSelection` supersedes
-/// [localSnapshot].
-///
-/// `flutter_tools` `PreviewSelectionStore.updateSelections` stamps its own
-/// monotonic server clock `updatedAt` and does not store PNG crop blobs.
-/// Tracking the `updatedAt` token(s) acknowledged by `setSelection` ensures
-/// local PNG crops remain available until an unacknowledged newer `/live`
-/// selection is recorded in `PreviewSelectionStore`.
-bool _isRemoteSnapshotNewer({
-  required _StoredPreviewSelectionSnapshot? localSnapshot,
-  required _StoredPreviewSelectionSnapshot remoteSnapshot,
-}) {
-  final remoteTime = DateTime.tryParse(remoteSnapshot.updatedAt)?.toUtc();
-  if (remoteTime == null) return false;
-  if (localSnapshot == null) return true;
-  if (remoteSnapshot.updatedAt == localSnapshot.updatedAt ||
-      localSnapshot.acknowledgedDtdUpdatedAtValues.contains(
-        remoteSnapshot.updatedAt,
-      )) {
-    return false;
-  }
-  DateTime? latestAckTime;
-  for (final ack in localSnapshot.acknowledgedDtdUpdatedAtValues) {
-    final parsedAck = DateTime.tryParse(ack)?.toUtc();
-    if (parsedAck != null &&
-        (latestAckTime == null || parsedAck.isAfter(latestAckTime))) {
-      latestAckTime = parsedAck;
-    }
-  }
-  if (latestAckTime != null) {
-    return remoteTime.isAfter(latestAckTime);
-  }
-  final localTime = DateTime.tryParse(localSnapshot.updatedAt)?.toUtc();
-  if (localTime == null) return false;
-  return remoteTime.isAfter(localTime);
-}
 
 ({List<_StoredPreviewSelectionEntry> entries, String? errorMessage})
 _parseSelectionEntries(List<Object?> rawSelections) {
@@ -595,20 +280,15 @@ _parseSelectionEntries(List<Object?> rawSelections) {
         ? rawPreviewName
         : null;
 
-    final parsedX = _extractOptionalRoundedInt(map[_xKey]);
-    final parsedY = _extractOptionalRoundedInt(map[_yKey]);
-    final parsedWidth = _extractOptionalNonNegativeInt(
-      map[ParameterNames.width],
-    );
-    final parsedHeight = _extractOptionalNonNegativeInt(
+    final parsedX = _extractOptionalInt(map[_xKey]);
+    final parsedY = _extractOptionalInt(map[_yKey]);
+    final parsedWidth = _extractOptionalInt(map[ParameterNames.width], min: 0);
+    final parsedHeight = _extractOptionalInt(
       map[ParameterNames.height],
+      min: 0,
     );
-    final parsedPreviewW = _extractOptionalNonNegativeInt(
-      map[_previewWidthKey],
-    );
-    final parsedPreviewH = _extractOptionalNonNegativeInt(
-      map[_previewHeightKey],
-    );
+    final parsedPreviewW = _extractOptionalInt(map[_previewWidthKey], min: 0);
+    final parsedPreviewH = _extractOptionalInt(map[_previewHeightKey], min: 0);
     if (!parsedX.valid ||
         !parsedY.valid ||
         !parsedWidth.valid ||
@@ -695,31 +375,40 @@ _parseSelectionEntries(List<Object?> rawSelections) {
     }
 
     final index = entries.length + 1;
+    final resourceJson = <String, Object?>{
+      _idKey: '$_selectionIdPrefix$index',
+      _indexKey: index,
+      _kindKey: kind,
+      ParameterNames.previewId: previewId,
+      _previewNameKey: ?previewName,
+      _xKey: parsedX.value ?? 0,
+      _yKey: parsedY.value ?? 0,
+      ParameterNames.width: kind == _pointKind ? 0 : (parsedWidth.value ?? 0),
+      ParameterNames.height: kind == _pointKind ? 0 : (parsedHeight.value ?? 0),
+      _previewWidthKey: parsedPreviewW.value ?? 0,
+      _previewHeightKey: parsedPreviewH.value ?? 0,
+      ParameterNames.brightness: ?brightness,
+      _textScaleFragmentKey: ?parsedTextScale.value,
+      _zoomKey: ?parsedZoom.value,
+      _widgetsKey: ?widgets,
+      if (croppedImageBase64 != null) ...{
+        _hasCropKey: true,
+        _cropUriKey:
+            '${WidgetPreviewSupport.widgetPreviewSelectionUri}#crop-$index',
+      },
+    };
     entries.add(
       _StoredPreviewSelectionEntry(
-        brightness: brightness,
         croppedImageBase64: croppedImageBase64,
-        height: kind == _pointKind ? 0 : (parsedHeight.value ?? 0),
-        id: '$_selectionIdPrefix$index',
         index: index,
-        kind: kind,
-        previewHeight: parsedPreviewH.value ?? 0,
-        previewId: previewId,
-        previewName: previewName,
-        previewWidth: parsedPreviewW.value ?? 0,
-        textScale: parsedTextScale.value,
-        widgets: widgets,
-        width: kind == _pointKind ? 0 : (parsedWidth.value ?? 0),
-        x: parsedX.value ?? 0,
-        y: parsedY.value ?? 0,
-        zoom: parsedZoom.value,
+        resourceJson: resourceJson,
       ),
     );
   }
   return (entries: entries, errorMessage: null);
 }
 
-({String? errorMessage, List<_SelectedWidget>? items})
+({String? errorMessage, List<Map<String, Object?>>? items})
 _parseOptionalSelectedWidgets(
   Object? rawWidgets, {
   required int selectionIndex,
@@ -741,7 +430,7 @@ _parseOptionalSelectedWidgets(
       items: null,
     );
   }
-  final parsed = <_SelectedWidget>[];
+  final parsed = <Map<String, Object?>>[];
   for (var j = 0; j < rawWidgets.length; j++) {
     final rawWidget = rawWidgets[j];
     if (rawWidget is! Map<Object?, Object?>) {
@@ -755,13 +444,12 @@ _parseOptionalSelectedWidgets(
     final widgetName = rawWidget[_widgetKey];
     final keyVal = rawWidget[_keyKey];
     final textVal = rawWidget[_textKey];
-    final x = _extractOptionalRoundedInt(rawWidget[_xKey]);
-    final y = _extractOptionalRoundedInt(rawWidget[_yKey]);
-    final width = _extractOptionalNonNegativeInt(
-      rawWidget[ParameterNames.width],
-    );
-    final height = _extractOptionalNonNegativeInt(
+    final x = _extractOptionalInt(rawWidget[_xKey]);
+    final y = _extractOptionalInt(rawWidget[_yKey]);
+    final width = _extractOptionalInt(rawWidget[ParameterNames.width], min: 0);
+    final height = _extractOptionalInt(
       rawWidget[ParameterNames.height],
+      min: 0,
     );
     if (widgetName is! String ||
         widgetName.isEmpty ||
@@ -781,38 +469,29 @@ _parseOptionalSelectedWidgets(
         items: null,
       );
     }
-    parsed.add(
-      _SelectedWidget(
-        height: height.value!,
-        key: keyVal is String && keyVal.isNotEmpty ? keyVal : null,
-        text: textVal is String && textVal.isNotEmpty ? textVal : null,
-        widget: widgetName,
-        width: width.value!,
-        x: x.value!,
-        y: y.value!,
-      ),
-    );
+    parsed.add({
+      _widgetKey: widgetName,
+      if (keyVal is String && keyVal.isNotEmpty) _keyKey: keyVal,
+      if (textVal is String && textVal.isNotEmpty) _textKey: textVal,
+      _xKey: x.value!,
+      _yKey: y.value!,
+      ParameterNames.width: width.value!,
+      ParameterNames.height: height.value!,
+    });
   }
   return (errorMessage: null, items: parsed);
 }
 
-({bool valid, int? value}) _extractOptionalRoundedInt(Object? raw) =>
+({bool valid, int? value}) _extractOptionalInt(Object? raw, {int? min}) =>
     switch (raw) {
       null => (valid: true, value: null),
-      final num value when value.isFinite => (
-        valid: true,
-        value: value.round(),
-      ),
-      _ => (valid: false, value: null),
-    };
-
-({bool valid, int? value}) _extractOptionalNonNegativeInt(Object? raw) =>
-    switch (raw) {
-      null => (valid: true, value: null),
-      final num value when value.isFinite && value.round() >= 0 => (
-        valid: true,
-        value: value.round(),
-      ),
+      final num value when value.isFinite => switch (value.round()) {
+        final int rounded when min == null || rounded >= min => (
+          valid: true,
+          value: rounded,
+        ),
+        _ => (valid: false, value: null),
+      },
       _ => (valid: false, value: null),
     };
 
@@ -845,11 +524,9 @@ final class _StoredPreviewSelectionSnapshot {
   const _StoredPreviewSelectionSnapshot({
     required this.entries,
     required this.updatedAt,
-    this.acknowledgedDtdUpdatedAtValues = const <String>{},
     this.projectRoot,
   });
 
-  final Set<String> acknowledgedDtdUpdatedAtValues;
   final List<_StoredPreviewSelectionEntry> entries;
   final String? projectRoot;
   final String updatedAt;
@@ -857,96 +534,12 @@ final class _StoredPreviewSelectionSnapshot {
 
 final class _StoredPreviewSelectionEntry {
   const _StoredPreviewSelectionEntry({
-    required this.height,
-    required this.id,
     required this.index,
-    required this.kind,
-    required this.previewHeight,
-    required this.previewId,
-    required this.previewWidth,
-    required this.width,
-    required this.x,
-    required this.y,
-    this.brightness,
+    required this.resourceJson,
     this.croppedImageBase64,
-    this.previewName,
-    this.textScale,
-    this.widgets,
-    this.zoom,
   });
 
-  final String? brightness;
   final String? croppedImageBase64;
-  final int height;
-  final String id;
   final int index;
-  final String kind;
-  final int previewHeight;
-  final String previewId;
-  final String? previewName;
-  final int previewWidth;
-  final double? textScale;
-  final List<_SelectedWidget>? widgets;
-  final int width;
-  final int x;
-  final int y;
-  final double? zoom;
-
-  Map<String, Object?> get dtdMetadata => {
-    _idKey: id,
-    _indexKey: index,
-    _kindKey: kind,
-    ParameterNames.previewId: previewId,
-    _previewNameKey: ?previewName,
-    _xKey: x,
-    _yKey: y,
-    ParameterNames.width: width,
-    ParameterNames.height: height,
-    _previewWidthKey: previewWidth,
-    _previewHeightKey: previewHeight,
-    ParameterNames.brightness: ?brightness,
-    _textScaleFragmentKey: ?textScale,
-    _zoomKey: ?zoom,
-    if (widgets case final List<_SelectedWidget> selectedWidgets)
-      _widgetsKey: [for (final w in selectedWidgets) w.toJson()],
-  };
-
-  Map<String, Object?> get resourceJson => {
-    ...dtdMetadata,
-    if (croppedImageBase64 != null) ...{
-      _hasCropKey: true,
-      _cropUriKey:
-          '${WidgetPreviewSupport.widgetPreviewSelectionUri}#crop-$index',
-    },
-  };
-}
-
-final class _SelectedWidget {
-  const _SelectedWidget({
-    required this.height,
-    required this.widget,
-    required this.width,
-    required this.x,
-    required this.y,
-    this.key,
-    this.text,
-  });
-
-  final int height;
-  final String? key;
-  final String? text;
-  final String widget;
-  final int width;
-  final int x;
-  final int y;
-
-  Map<String, Object?> toJson() => {
-    _widgetKey: widget,
-    _keyKey: ?key,
-    _textKey: ?text,
-    _xKey: x,
-    _yKey: y,
-    ParameterNames.width: width,
-    ParameterNames.height: height,
-  };
+  final Map<String, Object?> resourceJson;
 }

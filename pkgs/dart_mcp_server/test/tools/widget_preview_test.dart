@@ -2386,7 +2386,9 @@ Found 2 Dart Tooling Daemon instance(s):
           contains('id="gallery-root"'),
           contains('.stage.gallery-mode'),
           contains('max-height: 500px; overflow-y: auto'),
-          contains('repeat(auto-fill, minmax(210px, 1fr))'),
+          contains(
+            'repeat(auto-fill, minmax(var(--wp-gallery-col-min, 210px), 1fr))',
+          ),
           contains('gallery-card'),
           contains('All Previews ('),
           contains('lazyFetchDeferredThumbnails'),
@@ -3713,6 +3715,410 @@ Found 2 Dart Tooling Daemon instance(s):
       expect(html, contains("'textScale='"));
       expect(html, isNot(contains("new URL('/live'")));
     });
+
+    test(
+      'viewer.html supports single-preview and gallery zoom controls, '
+      'scrollbar-safe centering, shortcuts, and live zoom forwarding',
+      () async {
+        final resource = await client.readResource(
+          ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
+        );
+        final html = (resource.contents.single as TextResourceContents).text;
+
+        expect(html, isNot(contains('\u2014')));
+        expect(
+          html,
+          allOf([
+            contains(
+              '<div class="control-group" role="group" aria-label="Zoom">',
+            ),
+            contains('id="zoom-out-btn"'),
+            contains('id="zoom-reset-btn"'),
+            contains('id="zoom-in-btn"'),
+            contains('MIN_ZOOM = 0.25, MAX_ZOOM = 4.0, ZOOM_STEP = 0.25'),
+            contains('zoom: null'),
+            contains('function canZoomStage()'),
+            contains('function syncZoomUI()'),
+            contains('function applyGalleryZoomStyles()'),
+            contains('function applyZoom(nextZoom)'),
+            contains('function resetZoom()'),
+            contains('function stepZoom(direction)'),
+            contains('--wp-gallery-col-min'),
+            contains('--wp-gallery-thumb-max-h'),
+            contains('--wp-gallery-thumb-min-h'),
+            contains('align-items: flex-start; justify-content: flex-start;'),
+            contains(
+              '#image-wrap { position: relative; display: inline-block; '
+              'margin: auto; flex-shrink: 0;',
+            ),
+            contains(
+              '.stage-message { max-width: min(520px, 100%); '
+              'margin: auto; flex-shrink: 0;',
+            ),
+            contains("previewImg.style.maxHeight = 'none';"),
+            contains("stageEl.addEventListener('wheel'"),
+            contains('{passive: false}'),
+            contains("window.addEventListener('keydown'"),
+            contains("% zoom'"),
+          ]),
+        );
+        final stageCssStart = html.indexOf('.stage {');
+        final galleryModeCssStart = html.indexOf('.stage.gallery-mode {');
+        expect(stageCssStart, greaterThanOrEqualTo(0));
+        expect(galleryModeCssStart, greaterThan(stageCssStart));
+        final stageCss = html.substring(stageCssStart, galleryModeCssStart);
+        expect(
+          stageCss,
+          contains('align-items: flex-start; justify-content: flex-start;'),
+        );
+        expect(stageCss, isNot(contains('align-items: center')));
+        expect(stageCss, isNot(contains('justify-content: center')));
+
+        expect(html, contains('const formatEmbedZoom = (val) =>'));
+        final zoomForwardMatches =
+            "'zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom))"
+                .allMatches(html)
+                .length;
+        expect(zoomForwardMatches, 2);
+
+        final sidecarIdx = html.indexOf('function buildSidecarUri(');
+        final liveUrlIdx = html.indexOf('function computeLivePreviewUrl(');
+        final extractIdx = html.indexOf('function extractTextBlocks(');
+        expect(sidecarIdx, greaterThanOrEqualTo(0));
+        expect(liveUrlIdx, greaterThan(sidecarIdx));
+        expect(extractIdx, greaterThan(liveUrlIdx));
+        expect(
+          html.substring(sidecarIdx, liveUrlIdx),
+          contains("'zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom))"),
+        );
+        expect(
+          html.substring(liveUrlIdx, extractIdx),
+          contains("'zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom))"),
+        );
+        expect(html, contains('hasNonDefaultZoom()'));
+        expect(html, contains('MANAGED_LIVE_HASH_KEYS'));
+        expect(html, contains('WHEEL_ZOOM_THRESHOLD_PX'));
+      },
+    );
+
+    test(
+      'viewer.html executes zoom state transitions, URL forwarding, '
+      'pin coordinate invariance, and gesture guards in headless Chrome',
+      () async {
+        const localPm = LocalProcessManager();
+        final chromeBin = const [
+          'google-chrome',
+          'chromium',
+          'chromium-browser',
+        ].firstWhereOrNull(localPm.canRun);
+        if (chromeBin == null) {
+          markTestSkipped('No headless Chrome binary available on PATH.');
+          return;
+        }
+
+        final resource = await client.readResource(
+          ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
+        );
+        final viewerHtml =
+            (resource.contents.single as TextResourceContents).text;
+        final escapedSrcdoc = const HtmlEscape(
+          HtmlEscapeMode.attribute,
+        ).convert(viewerHtml);
+
+        final harnessHtml =
+            '''
+<!DOCTYPE html>
+<html>
+<body style="margin:0">
+<iframe id="f" srcdoc="$escapedSrcdoc" style="width:600px;height:680px;border:0"></iframe>
+<pre id="zoom-e2e-result"></pre>
+<script>
+window.sentMessages = [];
+let forceSidecarError = false;
+window.addEventListener('message', (ev) => {
+  const msg = ev.data;
+  if (!msg || msg.jsonrpc !== '2.0') return;
+  window.sentMessages.push(msg);
+  if (msg.method === 'ui/initialize') {
+    ev.source.postMessage({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: '2026-01-26',
+        hostCapabilities: {serverTools: false, updateModelContext: true, message: true},
+        hostContext: {theme: 'dark'}
+      }
+    }, '*');
+  } else if (msg.method === 'com.google.antigravity/toggle-aux-pane') {
+    ev.source.postMessage({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: forceSidecarError ? {isError: true} : {}
+    }, '*');
+  } else if (msg.method === 'ui/open-link') {
+    ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
+  }
+});
+
+(async () => {
+  const out = document.getElementById('zoom-e2e-result');
+  try {
+    const f = document.getElementById('f');
+    while (!window.sentMessages.some((m) => m.method === 'ui/notifications/initialized')) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const cw = f.contentWindow;
+    const doc = f.contentDocument;
+    const q = (sel) => doc.querySelector(sel);
+
+    // 1. Before tool-result: buttons disabled and Ctrl+/wheel do NOT swallow host zoom.
+    const initialDisabled = [q('#zoom-out-btn').disabled, q('#zoom-reset-btn').disabled, q('#zoom-in-btn').disabled];
+    const preKeyEv = new cw.KeyboardEvent('keydown', {key: '=', ctrlKey: true, bubbles: true, cancelable: true});
+    cw.dispatchEvent(preKeyEv);
+    const preWheelEv = new cw.WheelEvent('wheel', {deltaY: -100, ctrlKey: true, bubbles: true, cancelable: true});
+    q('#stage').dispatchEvent(preWheelEv);
+    const notSwallowedWhenEmpty = !preKeyEv.defaultPrevented && !preWheelEv.defaultPrevented;
+
+    // 2. Single-preview tool-result with server-supplied extra hash param (dtdProxy=keepMe).
+    cw.postMessage({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: {
+        structuredContent: {
+          root: 'file:///project',
+          previewId: 'package:app/a.dart::mobileCard',
+          name: 'Mobile Card',
+          renderedWidth: 400,
+          renderedHeight: 600,
+          pixelRatio: 2,
+          brightness: 'dark',
+          imageBase64: '$_samplePngBase64',
+          hasErrors: false,
+          diagnostics: [],
+          webPreviewUri: 'http://localhost:54321',
+          livePreviewUrl: 'http://localhost:54321/live#embed=1&previewId=package%3Aapp%2Fa.dart%3A%3AmobileCard&brightness=dark&dtdProxy=keepMe',
+          sidecarUri: 'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&previewId=package%3Aapp%2Fa.dart%3A%3AmobileCard&brightness=dark'
+        }
+      }
+    }, '*');
+    await new Promise((r) => setTimeout(r, 30));
+
+    async function captureLiveUrls() {
+      const beforeIdx = window.sentMessages.length;
+      forceSidecarError = true;
+      q('#live-btn').click();
+      for (let i = 0; i < 20; i++) {
+        if (window.sentMessages.filter((_, idx) => idx >= beforeIdx).some((m) => m.method === 'ui/open-link')) break;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      const recent = window.sentMessages.filter((_, idx) => idx >= beforeIdx);
+      const sidecar = recent.find((m) => m.method === 'com.google.antigravity/toggle-aux-pane')?.params?.uri;
+      const liveUrl = recent.find((m) => m.method === 'ui/open-link')?.params?.url;
+      return {sidecar, liveUrl};
+    }
+
+    const fitReadout = q('#zoom-reset-btn').textContent;
+    const urlsAtFit = await captureLiveUrls();
+
+    // Toggle Fit -> 100% (1.0): zoom= must STILL be omitted at 1.0!
+    q('#zoom-reset-btn').click();
+    const readout100 = q('#zoom-reset-btn').textContent;
+    const active100 = q('#zoom-reset-btn').classList.contains('active');
+    const urlsAt100 = await captureLiveUrls();
+
+    // Step + -> 125% (1.25): zoom=1.25 present AND dtdProxy=keepMe preserved!
+    q('#zoom-in-btn').click();
+    const readout125 = q('#zoom-reset-btn').textContent;
+    const urlsAt125 = await captureLiveUrls();
+
+    // Zoom to 300% (3.0): check scrollbar-safe margin:auto and click-to-pin at (40%, 50%).
+    for (let i = 0; i < 7; i++) q('#zoom-in-btn').click();
+    const readout300 = q('#zoom-reset-btn').textContent;
+    const wrap = q('#image-wrap'), stage = q('#stage'), img = q('#preview-img');
+    const topLeftSafe = wrap.offsetTop >= 0 && wrap.offsetLeft >= 0 &&
+      stage.scrollHeight > stage.clientHeight && stage.scrollWidth > stage.clientWidth;
+
+    const r300 = img.getBoundingClientRect();
+    img.dispatchEvent(new cw.MouseEvent('click', {
+      bubbles: true,
+      clientX: r300.left + r300.width * 0.5,
+      clientY: r300.top + r300.height * 0.5
+    }));
+    const pinAt300 = q('#pin-coords').textContent;
+
+    // Zoom down to 50% (0.5): marker % stays at 50%/50% and clicking (50%, 50%) gives identical logical coords!
+    for (let i = 0; i < 10; i++) q('#zoom-out-btn').click();
+    const readout50 = q('#zoom-reset-btn').textContent;
+    const markerLeftAt50 = q('#pin-marker').style.left;
+    const markerTopAt50 = q('#pin-marker').style.top;
+    const r50 = img.getBoundingClientRect();
+    img.dispatchEvent(new cw.MouseEvent('click', {
+      bubbles: true,
+      clientX: r50.left + r50.width * 0.5,
+      clientY: r50.top + r50.height * 0.5
+    }));
+    const pinAt50 = q('#pin-coords').textContent;
+
+    // Trackpad pinch accumulation: -12px (<36px) does not step; 3x -15px (-45px) steps once (50% -> 75%).
+    stage.dispatchEvent(new cw.WheelEvent('wheel', {deltaY: -12, ctrlKey: true, bubbles: true, cancelable: true}));
+    const afterSmallPinch = q('#zoom-reset-btn').textContent;
+    stage.dispatchEvent(new cw.WheelEvent('wheel', {deltaY: 5, ctrlKey: true, bubbles: true, cancelable: true})); // flip resets
+    for (let i = 0; i < 3; i++) {
+      stage.dispatchEvent(new cw.WheelEvent('wheel', {deltaY: -15, ctrlKey: true, bubbles: true, cancelable: true}));
+    }
+    const afterAccumPinch = q('#zoom-reset-btn').textContent;
+
+    // Clamp bounds 400% & 25%.
+    for (let i = 0; i < 20; i++) q('#zoom-in-btn').click();
+    const maxState = [q('#zoom-reset-btn').textContent, q('#zoom-in-btn').disabled];
+    for (let i = 0; i < 20; i++) q('#zoom-out-btn').click();
+    const minState = [q('#zoom-reset-btn').textContent, q('#zoom-out-btn').disabled];
+
+    // 3. Gallery mode: O(1) CSS var updates, reset to 100%, and input focus guard.
+    cw.postMessage({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: {
+        structuredContent: {
+          root: 'file:///project',
+          previewId: '*',
+          isGallery: true,
+          totalCount: 2,
+          errorCount: 0,
+          previews: [
+            {id: 'package:app/a.dart::p1', previewId: 'package:app/a.dart::p1', name: 'P1', group: 'Core', renderedWidth: 320, renderedHeight: 180, imageBase64: '$_samplePngBase64', hasErrors: false},
+            {id: 'package:app/a.dart::p2', previewId: 'package:app/a.dart::p2', name: 'P2', group: 'Core', renderedWidth: 200, renderedHeight: 120, imageBase64: '$_samplePngBase64', hasErrors: false}
+          ],
+          webPreviewUri: 'http://localhost:54321'
+        }
+      }
+    }, '*');
+    await new Promise((r) => setTimeout(r, 30));
+    const cardBefore = q('.gallery-card');
+    cw.dispatchEvent(new cw.KeyboardEvent('keydown', {key: '0', bubbles: true, cancelable: true}));
+    const gallery100 = [q('#zoom-reset-btn').textContent, q('#zoom-reset-btn').classList.contains('active'), q('#gallery-root').style.getPropertyValue('--wp-gallery-col-min')];
+    const galleryUrlsAt100 = await captureLiveUrls();
+
+    cw.dispatchEvent(new cw.KeyboardEvent('keydown', {key: '=', ctrlKey: true, bubbles: true, cancelable: true}));
+    const gallery125 = [
+      q('#zoom-reset-btn').textContent,
+      q('#zoom-reset-btn').classList.contains('active'),
+      q('#gallery-root').style.getPropertyValue('--wp-gallery-col-min'),
+      q('#gallery-root').style.getPropertyValue('--wp-gallery-thumb-max-h'),
+      q('.gallery-card') === cardBefore,
+    ];
+    q('#width-input').dispatchEvent(new cw.KeyboardEvent('keydown', {key: '0', bubbles: true, cancelable: true}));
+    const afterInputZero = q('#zoom-reset-btn').textContent;
+
+    out.textContent = JSON.stringify({
+      ok: true,
+      initialDisabled, notSwallowedWhenEmpty,
+      fitReadout, urlsAtFit,
+      readout100, active100, urlsAt100,
+      readout125, urlsAt125,
+      readout300, topLeftSafe, pinAt300,
+      readout50, markerLeftAt50, markerTopAt50, pinAt50,
+      afterSmallPinch, afterAccumPinch,
+      maxState, minState,
+      gallery100, galleryUrlsAt100, gallery125, afterInputZero,
+    });
+  } catch (err) {
+    out.textContent = JSON.stringify({ok: false, error: String(err && err.stack || err)});
+  }
+})();
+</script>
+</body>
+</html>
+''';
+
+        final tempDir = await Directory.systemTemp.createTemp('wp_viewer_dom_');
+        addTearDown(() async {
+          try {
+            await tempDir.delete(recursive: true);
+          } on FileSystemException {
+            // Ignore cleanup errors.
+          }
+        });
+        final harnessFile = File('${tempDir.path}/harness.html')
+          ..writeAsStringSync(harnessHtml);
+        final userDataDir = Directory('${tempDir.path}/profile')..createSync();
+
+        final procResult = await Process.run(chromeBin, [
+          '--headless=new',
+          '--no-sandbox',
+          '--disable-gpu',
+          '--disable-dev-shm-usage',
+          '--user-data-dir=${userDataDir.path}',
+          '--virtual-time-budget=2000',
+          '--dump-dom',
+          harnessFile.uri.toString(),
+        ]).timeout(const Duration(seconds: 15));
+
+        expect(procResult.exitCode, 0, reason: '${procResult.stderr}');
+        final dom = procResult.stdout as String;
+        final match = RegExp(
+          r'<pre id="zoom-e2e-result">([^<]+)</pre>',
+        ).firstMatch(dom);
+        expect(match, isNotNull, reason: 'Missing zoom-e2e-result in DOM');
+        final rawJson = match!
+            .group(1)!
+            .replaceAll('&quot;', '"')
+            .replaceAll('&amp;', '&')
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>');
+        final res = jsonDecode(rawJson) as Map<String, Object?>;
+        expect(res['ok'], isTrue, reason: '$res');
+        expect(res['initialDisabled'], [true, true, true]);
+        expect(res['notSwallowedWhenEmpty'], isTrue);
+        expect(res['fitReadout'], 'Fit');
+
+        final urlsAtFit = (res['urlsAtFit'] as Map).cast<String, Object?>();
+        expect(urlsAtFit['sidecar'] as String, isNot(contains('zoom=')));
+        expect(urlsAtFit['liveUrl'] as String, isNot(contains('zoom=')));
+        expect(urlsAtFit['liveUrl'] as String, contains('dtdProxy=keepMe'));
+
+        expect(res['readout100'], '100%');
+        expect(res['active100'], isTrue);
+        final urlsAt100 = (res['urlsAt100'] as Map).cast<String, Object?>();
+        expect(urlsAt100['sidecar'] as String, isNot(contains('zoom=')));
+        expect(urlsAt100['liveUrl'] as String, isNot(contains('zoom=')));
+
+        expect(res['readout125'], '125%');
+        final urlsAt125 = (res['urlsAt125'] as Map).cast<String, Object?>();
+        expect(urlsAt125['sidecar'] as String, contains('&zoom=1.25'));
+        expect(urlsAt125['liveUrl'] as String, contains('&zoom=1.25'));
+        expect(urlsAt125['liveUrl'] as String, contains('dtdProxy=keepMe'));
+
+        expect(res['readout300'], '300%');
+        expect(res['topLeftSafe'], isTrue);
+        expect(res['pinAt300'], 'Pin (200, 300)');
+
+        expect(res['readout50'], '50%');
+        expect(res['markerLeftAt50'], '50%');
+        expect(res['markerTopAt50'], '50%');
+        expect(res['pinAt50'], 'Pin (200, 300)');
+
+        expect(res['afterSmallPinch'], '50%');
+        expect(res['afterAccumPinch'], '75%');
+        expect(res['maxState'], ['400%', true]);
+        expect(res['minState'], ['25%', true]);
+
+        expect(res['gallery100'], ['100%', false, 'min(100%, 210px)']);
+        final galleryUrlsAt100 = (res['galleryUrlsAt100'] as Map)
+            .cast<String, Object?>();
+        expect(galleryUrlsAt100['sidecar'] as String, isNot(contains('zoom=')));
+        expect(galleryUrlsAt100['liveUrl'] as String, isNot(contains('zoom=')));
+
+        expect(res['gallery125'], [
+          '125%',
+          true,
+          'min(100%, 263px)',
+          '231px',
+          true,
+        ]);
+        expect(res['afterInputZero'], '125%');
+      },
+    );
 
     test('normalizes livePreviewUrl with /live for root, subpath, and '
         'idempotent /live webPreviewUri values', () async {

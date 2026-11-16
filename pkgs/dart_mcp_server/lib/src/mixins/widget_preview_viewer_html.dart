@@ -8,8 +8,17 @@ import 'widget_preview_viewer_script.dart';
 const widgetPreviewViewerHtml =
     _widgetPreviewViewerHeadAndDom + widgetPreviewViewerScriptTail;
 
-const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
-<html lang="en">
+const _galleryBaseColMinPx = 210;
+const _galleryMinColMinPx = 96;
+const _galleryBaseThumbMinHeightPx = 84;
+const _galleryMinThumbMinHeightPx = 36;
+const _galleryBaseThumbMaxHeightPx = 185;
+const _galleryMinThumbMaxHeightPx = 48;
+
+const _widgetPreviewViewerHeadAndDom =
+    '''<!DOCTYPE html>
+<html lang="en">'''
+    r'''
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -69,6 +78,8 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
   .segmented button { border: 0; border-radius: 0; height: 26px; padding: 0 9px; font-size: 11px; color: var(--wp-text-secondary); background: transparent; }
   .segmented button + button { border-left: 1px solid var(--wp-border-primary); }
   .segmented button.active { background: var(--wp-accent); color: #ffffff; }
+  #zoom-out-btn, #zoom-in-btn { padding: 0 8px; }
+  #zoom-reset-btn { min-width: 44px; font-variant-numeric: tabular-nums; }
   input[type="number"] { width: 62px; padding: 0 6px; font-family: var(--wp-font-mono); font-size: 11px; }
   .btn-primary { background: var(--wp-accent); border-color: var(--wp-accent); color: #ffffff; }
   .btn-primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--wp-accent); }
@@ -84,22 +95,30 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
   .compile-error { margin: 0; padding: 8px; border-radius: 6px; background: var(--wp-danger-bg); border: 1px solid var(--wp-danger-border); color: var(--wp-danger-text); font-family: var(--wp-font-mono); font-size: 11px; white-space: pre-wrap; word-break: break-word; }
   .stage {
     position: relative; flex: 1 1 auto; min-height: 180px; max-height: 410px; overflow: auto;
-    display: flex; align-items: center; justify-content: center; padding: 12px; background-color: var(--wp-bg-primary);
+    display: flex; align-items: flex-start; justify-content: flex-start; padding: 12px; background-color: var(--wp-bg-primary);
     background-image: linear-gradient(45deg, var(--wp-checker) 25%, transparent 25%), linear-gradient(-45deg, var(--wp-checker) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--wp-checker) 75%), linear-gradient(-45deg, transparent 75%, var(--wp-checker) 75%);
     background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0;
   }
   .stage.gallery-mode { max-height: 500px; overflow-y: auto; align-items: flex-start; justify-content: flex-start; background-image: none; background-color: var(--wp-bg-primary); }
   .gallery-root { width: 100%; display: flex; flex-direction: column; gap: 12px; }
   .gallery-group { display: flex; flex-direction: column; gap: 6px; }
-  .gallery-group-title { font-size: 11px; font-weight: 600; color: var(--wp-text-secondary); }
-  .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; width: 100%; }
+  .gallery-group-title { font-size: 11px; font-weight: 600; color: var(--wp-text-secondary); }'''
+    '\n  .gallery-grid { display: grid; grid-template-columns: '
+    'repeat(auto-fill, minmax(var(--wp-gallery-col-min, '
+    '${_galleryBaseColMinPx}px), 1fr)); gap: 10px; width: 100%; }'
+    r'''
   .gallery-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; border: 1px solid var(--wp-border-primary); background: var(--wp-bg-secondary); cursor: pointer; transition: border-color 0.12s ease; min-width: 0; }
   .gallery-card:hover { border-color: var(--wp-accent); }
   .gallery-card-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
   .gallery-card-title { font-size: 12px; font-weight: 600; color: var(--wp-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
   .gallery-card-badge { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; border: 1px solid var(--wp-border-primary); }
-  .gallery-thumb-wrap {
-    position: relative; width: 100%; min-height: 84px; max-height: 185px; overflow: hidden;
+  .gallery-thumb-wrap {'''
+    '\n    position: relative; width: 100%; '
+    'min-height: var(--wp-gallery-thumb-min-h, '
+    '${_galleryBaseThumbMinHeightPx}px); '
+    'max-height: var(--wp-gallery-thumb-max-h, '
+    '${_galleryBaseThumbMaxHeightPx}px); overflow: hidden;'
+    r'''
     border-radius: 6px; border: 1px solid var(--wp-border-primary); display: flex; align-items: center; justify-content: center; background-color: var(--wp-bg-primary);
     background-image: linear-gradient(45deg, var(--wp-checker) 25%, transparent 25%), linear-gradient(-45deg, var(--wp-checker) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--wp-checker) 75%), linear-gradient(-45deg, transparent 75%, var(--wp-checker) 75%);
     background-size: 14px 14px; background-position: 0 0, 0 7px, 7px -7px, -7px 0;
@@ -107,12 +126,12 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
   .gallery-thumb-img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
   .gallery-thumb-note { padding: 8px; font-size: 11px; color: var(--wp-text-secondary); text-align: center; word-break: break-word; overflow: hidden; max-height: 100%; }
   .gallery-thumb-note.error { color: var(--wp-danger-text); font-family: var(--wp-font-mono); font-size: 10px; text-align: left; }
-  #image-wrap { position: relative; display: inline-block; line-height: 0; border: 1px solid var(--wp-border-primary); border-radius: 4px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08); cursor: crosshair; user-select: none; }
+  #image-wrap { position: relative; display: inline-block; margin: auto; flex-shrink: 0; line-height: 0; border: 1px solid var(--wp-border-primary); border-radius: 4px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08); cursor: crosshair; user-select: none; }
   #preview-img { display: block; max-width: 100%; max-height: 382px; width: auto; height: auto; }
   #pin-marker { position: absolute; transform: translate(-50%, -50%); pointer-events: none; z-index: 2; }
   .pin-dot { width: 14px; height: 14px; border-radius: 50%; background: #ef4444; border: 2px solid #ffffff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45); }
   .pin-tag { position: absolute; left: 10px; top: -18px; background: #18181b; color: #ffffff; font-family: var(--wp-font-mono); font-size: 10px; line-height: 1.2; padding: 2px 5px; border-radius: 4px; white-space: nowrap; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); }
-  .stage-message { max-width: 520px; padding: 12px 14px; border-radius: 8px; background: var(--wp-bg-secondary); border: 1px solid var(--wp-border-primary); color: var(--wp-text-secondary); text-align: center; white-space: pre-wrap; word-break: break-word; }
+  .stage-message { max-width: min(520px, 100%); margin: auto; flex-shrink: 0; padding: 12px 14px; border-radius: 8px; background: var(--wp-bg-secondary); border: 1px solid var(--wp-border-primary); color: var(--wp-text-secondary); text-align: center; white-space: pre-wrap; word-break: break-word; }
   .stage-message.error { background: var(--wp-danger-bg); border-color: var(--wp-danger-border); color: var(--wp-danger-text); text-align: left; font-family: var(--wp-font-mono); font-size: 11px; }
   .loading-badge { position: absolute; top: 8px; right: 8px; padding: 3px 8px; border-radius: 999px; background: var(--wp-bg-secondary); border: 1px solid var(--wp-border-primary); color: var(--wp-text-secondary); font-size: 11px; z-index: 3; }
   .pin-coords { font-family: var(--wp-font-mono); font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 4px; background: var(--wp-bg-primary); border: 1px solid var(--wp-border-primary); white-space: nowrap; }
@@ -167,6 +186,14 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
         <option value="2">2x</option>
       </select>
     </div>
+    <div class="control-group" role="group" aria-label="Zoom">
+      <span class="control-label">Zoom</span>
+      <div class="segmented">
+        <button id="zoom-out-btn" type="button" title="Zoom out (-)" aria-label="Zoom out">-</button>
+        <button id="zoom-reset-btn" type="button" title="Reset zoom (0)" aria-label="Reset zoom">Fit</button>
+        <button id="zoom-in-btn" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
+      </div>
+    </div>
     <button id="sync-btn" type="button">Sync Reload</button>
   </div>
   <div id="diag-drawer" class="diag-drawer" hidden></div>
@@ -201,6 +228,15 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
 
   const PROTOCOL_VERSION = '2026-01-26', ALL_PREVIEWS_ID = '*';
   const MAX_INLINE_HEIGHT_PX = 680, MAX_PREVIEW_IMAGE_HEIGHT_PX = 382, INITIAL_RESULT_FALLBACK_MS = 120;
+  const MIN_ZOOM = 0.25, MAX_ZOOM = 4.0, ZOOM_STEP = 0.25, ZOOM_EPSILON = 1e-6;
+  const WHEEL_ZOOM_THRESHOLD_PX = 36, WHEEL_ZOOM_RESET_MS = 250;'''
+    '\n  const GALLERY_BASE_COL_MIN_PX = $_galleryBaseColMinPx, '
+    'GALLERY_MIN_COL_MIN_PX = $_galleryMinColMinPx;'
+    '\n  const GALLERY_BASE_THUMB_MAX_H_PX = $_galleryBaseThumbMaxHeightPx, '
+    'GALLERY_MIN_THUMB_MAX_H_PX = $_galleryMinThumbMaxHeightPx;'
+    '\n  const GALLERY_BASE_THUMB_MIN_H_PX = $_galleryBaseThumbMinHeightPx, '
+    'GALLERY_MIN_THUMB_MIN_H_PX = $_galleryMinThumbMinHeightPx;'
+    r'''
   const VIEWPORT_PRESETS = {'375x667': {width: 375, height: 667}, '768x1024': {width: 768, height: 1024}, '1280x800': {width: 1280, height: 800}};
 
   const el = (id) => document.getElementById(id);
@@ -209,6 +245,7 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
   const themeLightBtn = el('theme-light'), themeDarkBtn = el('theme-dark');
   const viewportSelect = el('viewport-select'), widthInput = el('width-input'), heightInput = el('height-input');
   const textScaleSelect = el('text-scale-select'), syncBtn = el('sync-btn'), diagDrawer = el('diag-drawer');
+  const zoomOutBtn = el('zoom-out-btn'), zoomResetBtn = el('zoom-reset-btn'), zoomInBtn = el('zoom-in-btn');
   const stageEl = el('stage'), loadingBadge = el('loading-badge'), stageMessage = el('stage-message');
   const galleryRoot = el('gallery-root'), imageWrap = el('image-wrap'), previewImg = el('preview-img');
   const pinMarker = el('pin-marker'), pinTag = el('pin-tag'), pinBar = el('pin-bar'), pinCoords = el('pin-coords');
@@ -218,7 +255,7 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
   const state = {
     initialized: false, hostCapabilities: {}, hostContext: {},
     root: null, sidecarRoot: null, previewId: null, previewName: null, previews: [], loadedPreviewsForRoot: null,
-    width: null, height: null, devicePixelRatio: null, brightness: null, textScaleFactor: null,
+    width: null, height: null, devicePixelRatio: null, brightness: null, textScaleFactor: null, zoom: null,
     renderedWidth: null, renderedHeight: null, pixelRatio: 1, imageBase64: null,
     hasErrors: false, diagnostics: [], compileError: null, diagnosticsExpanded: false,
     webPreviewUri: null, livePreviewUrl: null, sidecarUri: null, legacySidecarUri: null, pin: null,
@@ -337,6 +374,43 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
     reportSizeChanged();
   }
 
+  const hasNonDefaultZoom = () => state.zoom !== null && Math.abs(state.zoom - 1) > ZOOM_EPSILON;
+
+  function canZoomStage() {
+    return isGalleryMode()
+      ? Boolean(state.gallerySnapshot && state.gallerySnapshot.items.length > 0)
+      : Boolean(state.imageBase64);
+  }
+
+  function syncZoomUI() {
+    const gallery = isGalleryMode();
+    if (state.zoom !== null) {
+      zoomResetBtn.textContent = Math.round(state.zoom * 100) + '%';
+      zoomResetBtn.classList.toggle('active', gallery ? hasNonDefaultZoom() : true);
+      zoomResetBtn.title = 'Reset zoom (0)';
+    } else {
+      zoomResetBtn.textContent = gallery ? '100%' : 'Fit';
+      zoomResetBtn.classList.remove('active');
+      zoomResetBtn.title = gallery ? 'Reset zoom (0)' : 'Actual size 100% (0)';
+    }
+  }
+
+  function applyGalleryZoomStyles() {
+    const z = state.zoom ?? 1;
+    galleryRoot.style.setProperty(
+      '--wp-gallery-col-min',
+      'min(100%, ' + Math.max(GALLERY_MIN_COL_MIN_PX, Math.round(GALLERY_BASE_COL_MIN_PX * z)) + 'px)',
+    );
+    galleryRoot.style.setProperty(
+      '--wp-gallery-thumb-max-h',
+      Math.max(GALLERY_MIN_THUMB_MAX_H_PX, Math.round(GALLERY_BASE_THUMB_MAX_H_PX * z)) + 'px',
+    );
+    galleryRoot.style.setProperty(
+      '--wp-gallery-thumb-min-h',
+      Math.max(GALLERY_MIN_THUMB_MIN_H_PX, Math.round(GALLERY_BASE_THUMB_MIN_H_PX * z)) + 'px',
+    );
+  }
+
   function updateCapabilityUI() {
     const caps = state.hostCapabilities || {};
     attachBtn.hidden = !caps.updateModelContext;
@@ -345,6 +419,7 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
     const hasTarget = Boolean(state.root && state.previewId);
     const totalPreviews = getTotalPreviewCount();
     const canRestoreGallery = Boolean(state.gallerySnapshot && state.gallerySnapshot.overrideKey === currentOverrideKey());
+    const zoomAvailable = canZoomStage();
     previewSelect.disabled = (!canCallTools && !canRestoreGallery) || (totalPreviews === 0 && !state.previewId);
     allPreviewsBtn.hidden = !(state.previewId && !isGalleryMode() && totalPreviews > 1);
     allPreviewsBtn.disabled = !canCallTools && !canRestoreGallery;
@@ -354,6 +429,9 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
     widthInput.disabled = !canCallTools || !hasTarget;
     heightInput.disabled = !canCallTools || !hasTarget;
     textScaleSelect.disabled = !canCallTools || !hasTarget;
+    zoomOutBtn.disabled = !zoomAvailable || (state.zoom !== null && state.zoom <= MIN_ZOOM + ZOOM_EPSILON);
+    zoomResetBtn.disabled = !zoomAvailable;
+    zoomInBtn.disabled = !zoomAvailable || (state.zoom !== null && state.zoom >= MAX_ZOOM - ZOOM_EPSILON);
     syncBtn.disabled = !canCallTools || !hasTarget || state.rendering;
     liveBtn.disabled = !(state.livePreviewUrl || state.webPreviewUri || state.sidecarUri || state.legacySidecarUri || state.root);
   }
@@ -391,6 +469,7 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
     }
     textScaleSelect.value = scaleValue;
 
+    syncZoomUI();
     renderPreviewDropdownOptions();
     updateCapabilityUI();
   }
@@ -504,18 +583,39 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
   function applyPreviewImageDimensions(width, height) {
     if (typeof width === 'number' && width > 0 && typeof height === 'number' && height > 0) {
       const w = Math.round(width), h = Math.round(height);
-      const fittedW = Math.max(1, Math.round(w * Math.min(1, MAX_PREVIEW_IMAGE_HEIGHT_PX / h)));
       const ratio = w + ' / ' + h;
       previewImg.width = w;
       previewImg.height = h;
       previewImg.style.aspectRatio = ratio;
-      imageWrap.style.width = 'min(100%, ' + fittedW + 'px)';
       imageWrap.style.aspectRatio = ratio;
+      if (state.zoom !== null) {
+        const scaledW = Math.max(1, Math.round(w * state.zoom));
+        const scaledH = Math.max(1, Math.round(h * state.zoom));
+        imageWrap.style.width = scaledW + 'px';
+        imageWrap.style.height = scaledH + 'px';
+        previewImg.style.width = '100%';
+        previewImg.style.height = '100%';
+        previewImg.style.maxWidth = 'none';
+        previewImg.style.maxHeight = 'none';
+      } else {
+        const fittedW = Math.max(1, Math.round(w * Math.min(1, MAX_PREVIEW_IMAGE_HEIGHT_PX / h)));
+        imageWrap.style.width = 'min(100%, ' + fittedW + 'px)';
+        imageWrap.style.removeProperty('height');
+        previewImg.style.removeProperty('width');
+        previewImg.style.removeProperty('height');
+        previewImg.style.removeProperty('max-width');
+        previewImg.style.removeProperty('max-height');
+      }
     } else {
       previewImg.removeAttribute('width');
       previewImg.removeAttribute('height');
       previewImg.style.removeProperty('aspect-ratio');
+      previewImg.style.removeProperty('width');
+      previewImg.style.removeProperty('height');
+      previewImg.style.removeProperty('max-width');
+      previewImg.style.removeProperty('max-height');
       imageWrap.style.removeProperty('width');
+      imageWrap.style.removeProperty('height');
       imageWrap.style.removeProperty('aspect-ratio');
     }
   }
@@ -787,6 +887,7 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
       imageWrap.hidden = true;
       pinMarker.hidden = true;
       pinBar.hidden = true;
+      applyGalleryZoomStyles();
 
       const snapshot = state.gallerySnapshot;
       if (snapshot && snapshot.items.length > 0 && !state.compileError) {
@@ -824,6 +925,7 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
       if (state.width !== null && state.height !== null) metaParts.push(Math.round(state.width) + '\u00d7' + Math.round(state.height));
       if (state.brightness) metaParts.push(state.brightness);
       if (state.textScaleFactor !== null) metaParts.push(state.textScaleFactor + 'x text');
+      if (hasNonDefaultZoom()) metaParts.push(Math.round(state.zoom * 100) + '% zoom');
       metaText.textContent = metaParts.join(' | ');
       reportSizeChanged();
       return;
@@ -887,6 +989,7 @@ const _widgetPreviewViewerHeadAndDom = r'''<!DOCTYPE html>
     }
     if (state.brightness) metaParts.push(state.brightness);
     if (state.textScaleFactor !== null) metaParts.push(state.textScaleFactor + 'x text');
+    if (state.zoom !== null) metaParts.push(Math.round(state.zoom * 100) + '% zoom');
     metaText.textContent = metaParts.join(' | ');
     reportSizeChanged();
   }

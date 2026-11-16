@@ -53,6 +53,9 @@ const widgetPreviewViewerScriptTail = r'''
     }
   }
 
+  const formatEmbedZoom = (val) => String(Math.round(val * 10000) / 10000);
+  const MANAGED_LIVE_HASH_KEYS = new Set(['embed', 'previewId', 'brightness', 'width', 'height', 'textScale', 'zoom']);
+
   function buildSidecarUri(baseUri, authorityAndPath) {
     const sidecarRoot = state.sidecarRoot || fileUriToPath(state.root);
     if (sidecarRoot) {
@@ -60,8 +63,11 @@ const widgetPreviewViewerScriptTail = r'''
         'root=' + encodeURIComponent(sidecarRoot),
         'previewId=' + encodeURIComponent(state.previewId || ALL_PREVIEWS_ID),
         'brightness=' + encodeURIComponent(state.brightness || ''),
-      ].join('&');
-      return 'sidecar://' + authorityAndPath + '?' + params;
+      ];
+      if (hasNonDefaultZoom()) {
+        params.push('zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom)));
+      }
+      return 'sidecar://' + authorityAndPath + '?' + params.join('&');
     }
     return baseUri || null;
   }
@@ -75,6 +81,21 @@ const widgetPreviewViewerScriptTail = r'''
         url.pathname = (url.pathname.endsWith('/') ? url.pathname : url.pathname + '/') + 'live';
       }
       url.search = '';
+      const extraHashParts = [];
+      const hashSource = state.livePreviewUrl || base;
+      const hashIdx = typeof hashSource === 'string' ? hashSource.indexOf('#') : -1;
+      if (hashIdx >= 0) {
+        for (const rawPair of hashSource.substring(hashIdx + 1).split('&')) {
+          if (!rawPair) continue;
+          const eqIdx = rawPair.indexOf('=');
+          const rawKey = eqIdx >= 0 ? rawPair.substring(0, eqIdx) : rawPair;
+          let key = rawKey;
+          try {
+            key = decodeURIComponent(rawKey);
+          } catch (_) {}
+          if (!MANAGED_LIVE_HASH_KEYS.has(key)) extraHashParts.push(rawPair);
+        }
+      }
       const parts = [
         'embed=1',
         'previewId=' + encodeURIComponent(state.previewId || ALL_PREVIEWS_ID),
@@ -91,10 +112,21 @@ const widgetPreviewViewerScriptTail = r'''
       if (state.textScaleFactor !== null && state.textScaleFactor > 0) {
         parts.push('textScale=' + encodeURIComponent(String(state.textScaleFactor)));
       }
+      if (hasNonDefaultZoom()) {
+        parts.push('zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom)));
+      }
+      parts.push(...extraHashParts);
       url.hash = parts.join('&');
       return url.toString();
     } catch (_) {
       return state.livePreviewUrl || state.webPreviewUri;
+    }
+  }
+
+  function refreshLivePreviewUrlAfterToolResult(sc) {
+    if ((!sc.livePreviewUrl && state.webPreviewUri) ||
+        (hasNonDefaultZoom() && (state.webPreviewUri || state.livePreviewUrl))) {
+      state.livePreviewUrl = computeLivePreviewUrl();
     }
   }
 
@@ -207,7 +239,7 @@ const widgetPreviewViewerScriptTail = r'''
         state.diagnosticsExpanded = false;
       }
 
-      if (!sc.livePreviewUrl && state.webPreviewUri) state.livePreviewUrl = computeLivePreviewUrl();
+      refreshLivePreviewUrlAfterToolResult(sc);
       syncControlsFromState();
       renderDiagnostics();
       renderStage();
@@ -263,7 +295,7 @@ const widgetPreviewViewerScriptTail = r'''
       }
     }
 
-    if (!sc.livePreviewUrl && state.webPreviewUri) state.livePreviewUrl = computeLivePreviewUrl();
+    refreshLivePreviewUrlAfterToolResult(sc);
     state.diagnosticsExpanded = Boolean(state.hasErrors && (state.diagnostics.length > 0 || state.compileError));
     syncControlsFromState();
     renderDiagnostics();
@@ -488,6 +520,106 @@ const widgetPreviewViewerScriptTail = r'''
     state.textScaleFactor = scale;
     clearPin();
     rerenderPreview({sync: false});
+  });
+
+  function applyZoom(nextZoom) {
+    const normalized = typeof nextZoom === 'number' && Number.isFinite(nextZoom)
+      ? Math.round(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextZoom)) * 10000) / 10000
+      : null;
+    if (state.zoom === normalized) return;
+    state.zoom = normalized;
+    if (state.webPreviewUri || state.livePreviewUrl) {
+      state.livePreviewUrl = computeLivePreviewUrl();
+    }
+    syncZoomUI();
+    updateCapabilityUI();
+    renderStage();
+  }
+
+  // In single-preview mode, clicking the readout button toggles between
+  // 'Fit' (null) and 1:1 logical pixels (1.0), and resets any other zoom
+  // back to 'Fit'. In gallery mode, default is already 100% so reset clears
+  // back to null.
+  function resetZoom() {
+    if (!canZoomStage()) return;
+    if (isGalleryMode()) {
+      applyZoom(null);
+    } else if (state.zoom === null) {
+      applyZoom(1);
+    } else {
+      applyZoom(null);
+    }
+  }
+
+  function stepZoom(direction) {
+    if (!canZoomStage()) return;
+    let base;
+    if (state.zoom !== null) {
+      base = state.zoom;
+    } else if (isGalleryMode()) {
+      base = 1.0;
+    } else {
+      const wrapRect = imageWrap.getBoundingClientRect();
+      const rect = previewImg.getBoundingClientRect();
+      const boxWidth = wrapRect.width > 0 ? wrapRect.width : rect.width;
+      if (boxWidth > 0 && typeof state.renderedWidth === 'number' && state.renderedWidth > 0) {
+        base = boxWidth / state.renderedWidth;
+      } else if (typeof state.renderedHeight === 'number' && state.renderedHeight > 0) {
+        base = Math.min(1, MAX_PREVIEW_IMAGE_HEIGHT_PX / state.renderedHeight);
+      } else {
+        base = 1.0;
+      }
+    }
+    const next = direction > 0
+      ? Math.floor(base / ZOOM_STEP + ZOOM_EPSILON) * ZOOM_STEP + ZOOM_STEP
+      : Math.ceil(base / ZOOM_STEP - ZOOM_EPSILON) * ZOOM_STEP - ZOOM_STEP;
+    applyZoom(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, next)));
+  }
+
+  zoomOutBtn.addEventListener('click', () => stepZoom(-1));
+  zoomResetBtn.addEventListener('click', resetZoom);
+  zoomInBtn.addEventListener('click', () => stepZoom(1));
+
+  let wheelZoomDelta = 0, lastWheelZoomMs = 0;
+  stageEl.addEventListener('wheel', (event) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    if (!canZoomStage()) return;
+    event.preventDefault();
+    if (event.deltaY === 0) return;
+    const now = Date.now();
+    const dy = event.deltaMode === 1
+      ? event.deltaY * WHEEL_ZOOM_THRESHOLD_PX
+      : (event.deltaMode === 2 ? event.deltaY * 100 : event.deltaY);
+    if (now - lastWheelZoomMs > WHEEL_ZOOM_RESET_MS ||
+        (wheelZoomDelta !== 0 && Math.sign(dy) !== Math.sign(wheelZoomDelta))) {
+      wheelZoomDelta = 0;
+    }
+    lastWheelZoomMs = now;
+    wheelZoomDelta += dy;
+    if (Math.abs(wheelZoomDelta) >= WHEEL_ZOOM_THRESHOLD_PX) {
+      stepZoom(wheelZoomDelta < 0 ? 1 : -1);
+      wheelZoomDelta = 0;
+    }
+  }, {passive: false});
+
+  window.addEventListener('keydown', (event) => {
+    if (event.altKey) return;
+    const target = event.target;
+    if (target && typeof target === 'object') {
+      const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+    }
+    if (!canZoomStage()) return;
+    if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      stepZoom(1);
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      stepZoom(-1);
+    } else if (event.key === '0') {
+      event.preventDefault();
+      resetZoom();
+    }
   });
 
   syncBtn.addEventListener('click', async () => {
@@ -752,6 +884,8 @@ const widgetPreviewViewerScriptTail = r'''
     }
   }
 
+  syncZoomUI();
+  updateCapabilityUI();
   init();
 })();
 </script>

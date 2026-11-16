@@ -29,11 +29,13 @@ extension ParameterNames on Never {
   static const platform = 'platform';
   static const position = 'position';
   static const previewId = 'previewId';
+  static const projectRoot = 'projectRoot';
   static const projectType = 'projectType';
   static const query = 'query';
   static const root = 'root';
   static const roots = 'roots';
   static const searchDir = 'searchDir';
+  static const selections = 'selections';
   static const summaryOnly = 'summaryOnly';
   static const sync = 'sync';
   static const template = 'template';
@@ -70,6 +72,7 @@ enum ToolNames {
   ripGrepPackages('rip_grep_packages'),
   roots('roots'),
   runTests('run_tests'),
+  saveWidgetPreviewSelection('save_widget_preview_selection'),
   stopApp('stop_app'),
   stopWidgetPreview('stop_widget_preview'),
   vmService('vm_service'),

@@ -54,7 +54,9 @@ const widgetPreviewViewerScriptTail = r'''
   }
 
   const formatEmbedZoom = (val) => String(Math.round(val * 10000) / 10000);
-  const MANAGED_LIVE_HASH_KEYS = new Set(['embed', 'previewId', 'brightness', 'width', 'height', 'textScale', 'zoom']);
+  const MANAGED_LIVE_HASH_KEYS = new Set([
+    'embed', 'previewId', 'brightness', 'width', 'height', 'textScale', 'zoom', 'select',
+  ]);
 
   function buildSidecarUri(baseUri, authorityAndPath) {
     const sidecarRoot = state.sidecarRoot || fileUriToPath(state.root);
@@ -66,6 +68,9 @@ const widgetPreviewViewerScriptTail = r'''
       ];
       if (hasNonDefaultZoom()) {
         params.push('zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom)));
+      }
+      if (state.selectMode) {
+        params.push('select=1');
       }
       return 'sidecar://' + authorityAndPath + '?' + params.join('&');
     }
@@ -115,6 +120,9 @@ const widgetPreviewViewerScriptTail = r'''
       if (hasNonDefaultZoom()) {
         parts.push('zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom)));
       }
+      if (state.selectMode) {
+        parts.push('select=1');
+      }
       parts.push(...extraHashParts);
       url.hash = parts.join('&');
       return url.toString();
@@ -125,7 +133,7 @@ const widgetPreviewViewerScriptTail = r'''
 
   function refreshLivePreviewUrlAfterToolResult(sc) {
     if ((!sc.livePreviewUrl && state.webPreviewUri) ||
-        (hasNonDefaultZoom() && (state.webPreviewUri || state.livePreviewUrl))) {
+        ((hasNonDefaultZoom() || state.selectMode) && (state.webPreviewUri || state.livePreviewUrl))) {
       state.livePreviewUrl = computeLivePreviewUrl();
     }
   }
@@ -159,6 +167,9 @@ const widgetPreviewViewerScriptTail = r'''
       : {};
     if (typeof args.root === 'string' && args.root) {
       const normalized = normalizeFileRootUri(args.root);
+      if (normalized && state.root && normalized !== state.root) {
+        clearSelections({notifyHost: false});
+      }
       if (normalized) state.root = normalized;
       state.sidecarRoot = fileUriToPath(args.root);
     }
@@ -183,7 +194,11 @@ const widgetPreviewViewerScriptTail = r'''
     const sc = result.structuredContent && typeof result.structuredContent === 'object' ? result.structuredContent : {};
 
     if (typeof sc.root === 'string' && sc.root) {
-      if (/^file:/i.test(sc.root) || !state.root) state.root = normalizeFileRootUri(sc.root);
+      const nextRoot = normalizeFileRootUri(sc.root);
+      if (nextRoot && state.root && nextRoot !== state.root) {
+        clearSelections({notifyHost: false});
+      }
+      if (/^file:/i.test(sc.root) || !state.root) state.root = nextRoot;
     } else if (state.root) {
       state.root = normalizeFileRootUri(state.root);
     }
@@ -301,7 +316,7 @@ const widgetPreviewViewerScriptTail = r'''
     renderDiagnostics();
     renderStage();
     setStatus(
-      state.hasErrors ? 'Rendered with issues.' : 'Click anywhere on preview to pin coordinates.',
+      state.hasErrors ? 'Rendered with issues.' : 'Drag to select regions or click to pin points.',
       state.hasErrors && !state.imageBase64,
     );
     maybeLoadPreviewList();
@@ -351,15 +366,14 @@ const widgetPreviewViewerScriptTail = r'''
     setStatus(
       state.hasErrors
         ? 'Rendered with issues. Click "All Previews" to return to gallery.'
-        : 'Click anywhere on preview to pin coordinates, or click "All Previews" for gallery.',
+        : 'Drag to select regions or click "All Previews" for gallery.',
       state.hasErrors && !state.imageBase64,
     );
   }
 
   function selectPreviewTarget(nextPreviewId) {
     if (!nextPreviewId || nextPreviewId === state.previewId) return;
-    state.pin = null;
-    pinNoteInput.value = '';
+    cancelActiveDrag();
     if (nextPreviewId === ALL_PREVIEWS_ID) {
       if (state.gallerySnapshot && state.gallerySnapshot.overrideKey === currentOverrideKey()) {
         restoreGalleryFromSnapshot();
@@ -454,25 +468,13 @@ const widgetPreviewViewerScriptTail = r'''
     }
   }
 
-  function buildPinDetails(note) {
-    const dims = state.renderedWidth !== null && state.renderedHeight !== null
-      ? Math.round(state.renderedWidth) + 'x' + Math.round(state.renderedHeight)
-      : 'default size';
-    return {
-      dims,
-      scale: (state.textScaleFactor ?? 1) + 'x',
-      themeLabel: state.brightness || 'default theme',
-      noteText: note || 'Please inspect this region of the widget preview.',
-    };
-  }
-
   previewSelect.addEventListener('change', () => selectPreviewTarget(previewSelect.value));
   allPreviewsBtn.addEventListener('click', () => selectPreviewTarget(ALL_PREVIEWS_ID));
 
   function selectBrightness(nextBrightness) {
     if (state.brightness === nextBrightness) return;
     state.brightness = nextBrightness;
-    clearPin();
+    clearSelections({notifyHost: true});
     rerenderPreview({sync: false});
   }
   themeLightBtn.addEventListener('click', () => selectBrightness('light'));
@@ -483,12 +485,12 @@ const widgetPreviewViewerScriptTail = r'''
     if (val === 'default') {
       state.width = null;
       state.height = null;
-      clearPin();
+      clearSelections({notifyHost: true});
       rerenderPreview({sync: false});
     } else if (Object.prototype.hasOwnProperty.call(VIEWPORT_PRESETS, val)) {
       state.width = VIEWPORT_PRESETS[val].width;
       state.height = VIEWPORT_PRESETS[val].height;
-      clearPin();
+      clearSelections({notifyHost: true});
       rerenderPreview({sync: false});
     } else {
       widthInput.focus();
@@ -500,7 +502,7 @@ const widgetPreviewViewerScriptTail = r'''
     if (w === state.width && h === state.height) return;
     state.width = w;
     state.height = h;
-    clearPin();
+    clearSelections({notifyHost: true});
     rerenderPreview({sync: false});
   }
   widthInput.addEventListener('change', applyCustomDimensions);
@@ -518,7 +520,7 @@ const widgetPreviewViewerScriptTail = r'''
     const scale = parsePositiveNumber(textScaleSelect.value);
     if (scale === state.textScaleFactor) return;
     state.textScaleFactor = scale;
-    clearPin();
+    clearSelections({notifyHost: true});
     rerenderPreview({sync: false});
   });
 
@@ -536,10 +538,6 @@ const widgetPreviewViewerScriptTail = r'''
     renderStage();
   }
 
-  // In single-preview mode, clicking the readout button toggles between
-  // 'Fit' (null) and 1:1 logical pixels (1.0), and resets any other zoom
-  // back to 'Fit'. In gallery mode, default is already 100% so reset clears
-  // back to null.
   function resetZoom() {
     if (!canZoomStage()) return;
     if (isGalleryMode()) {
@@ -580,6 +578,11 @@ const widgetPreviewViewerScriptTail = r'''
   zoomResetBtn.addEventListener('click', resetZoom);
   zoomInBtn.addEventListener('click', () => stepZoom(1));
 
+  selectModeBtn.addEventListener('click', () => {
+    setSelectMode(!state.selectMode);
+    setStatus(state.selectMode ? 'Selection mode enabled. Drag on previews to select regions.' : 'Selection mode disabled.');
+  });
+
   let wheelZoomDelta = 0, lastWheelZoomMs = 0;
   stageEl.addEventListener('wheel', (event) => {
     if (!event.ctrlKey && !event.metaKey) return;
@@ -603,6 +606,25 @@ const widgetPreviewViewerScriptTail = r'''
   }, {passive: false});
 
   window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      if (cancelActiveDrag()) {
+        event.preventDefault();
+        return;
+      }
+      if (state.selectMode) {
+        event.preventDefault();
+        setSelectMode(false);
+        setStatus('Selection mode disabled.');
+        return;
+      }
+      if (state.selections.length > 0) {
+        event.preventDefault();
+        clearSelections({notifyHost: true});
+        setStatus('Cleared selections.');
+        return;
+      }
+      return;
+    }
     if (event.altKey) return;
     const target = event.target;
     if (target && typeof target === 'object') {
@@ -623,7 +645,7 @@ const widgetPreviewViewerScriptTail = r'''
   });
 
   syncBtn.addEventListener('click', async () => {
-    clearPin();
+    clearSelections({notifyHost: true});
     state.gallerySnapshot = null;
     if (state.root) state.loadedPreviewsForRoot = null;
     await rerenderPreview({sync: true});
@@ -649,58 +671,74 @@ const widgetPreviewViewerScriptTail = r'''
     reportSizeChanged();
   });
 
-  previewImg.addEventListener('click', (event) => {
-    const rect = previewImg.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const relX = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    const relY = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
-    const logicalWidth = state.renderedWidth > 0 ? state.renderedWidth : previewImg.naturalWidth / (state.pixelRatio || 1);
-    const logicalHeight = state.renderedHeight > 0 ? state.renderedHeight : previewImg.naturalHeight / (state.pixelRatio || 1);
-    state.pin = {relX, relY, x: Math.round(relX * logicalWidth), y: Math.round(relY * logicalHeight)};
-    renderStage();
-    pinNoteInput.focus();
+  pinNoteInput.addEventListener('input', syncSelectionActionButtons);
+  pinNoteInput.addEventListener('change', syncSelectionActionButtons);
+  pinNoteInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (!pinNoteInput.value.trim()) return;
+    submitSelectionMessage();
   });
 
-  clearPinBtn.addEventListener('click', clearPin);
+  pinClearBtn.addEventListener('click', () => {
+    clearSelections({notifyHost: true});
+    setStatus('Cleared selections.');
+  });
 
   attachBtn.addEventListener('click', async () => {
-    if (!state.pin || !state.hostCapabilities?.updateModelContext) return;
-    const info = buildPinDetails(pinNoteInput.value.trim());
-    const lines = [
-      'Widget Preview Annotation:',
-      '- Preview: ' + (state.previewId || '') + (state.previewName ? ' (' + state.previewName + ')' : ''),
-      ...(state.root ? ['- Root: ' + state.root] : []),
-      '- Coordinates: (' + state.pin.x + ', ' + state.pin.y + ') logical px (' + info.dims + ', ' + info.themeLabel + ', textScale ' + info.scale + ')',
-      '- Note: ' + info.noteText,
-    ];
-    attachBtn.disabled = true;
+    if (state.selections.length === 0 || !state.hostCapabilities?.updateModelContext || state.attaching || state.sending) return;
+    const selectionsSnapshot = state.selections.map((s) => ({...s}));
+    state.attaching = true;
+    syncSelectionActionButtons();
     try {
-      await sendRequest('ui/update-model-context', {content: [{type: 'text', text: lines.join('\n')}]});
-      setStatus('Pinned coordinates attached to next prompt.');
+      const savedOk = await saveSelectionsBestEffort(selectionsSnapshot);
+      const contextBlocks = buildSelectionContextBlocks(selectionsSnapshot, savedOk);
+      await sendRequest('ui/update-model-context', {content: contextBlocks});
+      state.contextAttached = true;
+      const rangeLabel = selectionsSnapshot.length === 1 ? '#1' : '#1..#' + selectionsSnapshot.length;
+      setStatus('Attached ' + rangeLabel + ' to chat');
     } catch (err) {
       setStatus('Failed to attach context: ' + (err?.message || String(err)), true);
     } finally {
-      attachBtn.disabled = false;
+      state.attaching = false;
+      syncSelectionActionButtons();
     }
   });
 
-  askBtn.addEventListener('click', async () => {
-    if (!state.pin || !state.hostCapabilities?.message) return;
-    const info = buildPinDetails(pinNoteInput.value.trim());
-    const text =
-      'In widget preview `' + (state.previewId || '') + '` at logical coordinates (' +
-      state.pin.x + ', ' + state.pin.y + ') [' + info.dims + ', ' + info.themeLabel + ', textScale ' +
-      info.scale + ']: ' + info.noteText;
-    askBtn.disabled = true;
+  async function submitSelectionMessage() {
+    const userNote = pinNoteInput.value.trim();
+    if (!userNote || state.selections.length === 0 || !state.hostCapabilities?.message || state.sending || state.attaching) return;
+    const selectionsSnapshot = state.selections.map((s) => ({...s}));
+    state.sending = true;
+    syncSelectionActionButtons();
     try {
-      const result = await sendRequest('ui/message', {role: 'user', content: [{type: 'text', text}]});
-      setStatus(result?.isError ? 'Host rejected message.' : 'Sent annotation to conversation.', Boolean(result?.isError));
+      const savedOk = await saveSelectionsBestEffort(selectionsSnapshot);
+      if (state.hostCapabilities?.updateModelContext) {
+        const contextBlocks = buildSelectionContextBlocks(selectionsSnapshot, savedOk);
+        await sendRequest('ui/update-model-context', {content: contextBlocks});
+        state.contextAttached = true;
+      }
+      const res = await sendRequest('ui/message', {
+        role: 'user',
+        content: [{type: 'text', text: userNote}],
+      });
+      if (!res?.isError) {
+        state.selections = [];
+        state.contextAttached = false;
+        pinNoteInput.value = '';
+        refreshSelectionUI();
+        setStatus('Sent message to chat.');
+      } else {
+        setStatus('Host rejected message.', true);
+      }
     } catch (err) {
       setStatus('Failed to send message: ' + (err?.message || String(err)), true);
     } finally {
-      askBtn.disabled = false;
+      state.sending = false;
+      syncSelectionActionButtons();
     }
-  });
+  }
+  askBtn.addEventListener('click', submitSelectionMessage);
 
   function isUnsupportedMethodError(err) {
     if (!err) return false;
@@ -885,6 +923,7 @@ const widgetPreviewViewerScriptTail = r'''
   }
 
   syncZoomUI();
+  syncSelectModeUI();
   updateCapabilityUI();
   init();
 })();

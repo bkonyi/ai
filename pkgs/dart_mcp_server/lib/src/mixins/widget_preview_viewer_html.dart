@@ -3,16 +3,18 @@
 // BSD-style license that can be found in the LICENSE file.
 
 import 'widget_preview_viewer_script.dart';
+import 'widget_preview_viewer_selection_script.dart';
 import 'widget_preview_viewer_styles.dart';
 
 /// Self-contained SEP-1865 MCP App HTML document for `ui://widget-preview/viewer.html`.
 const widgetPreviewViewerHtml =
-    _widgetPreviewViewerHeadAndDom + widgetPreviewViewerScriptTail;
+    widgetPreviewViewerHeadStyles +
+    _widgetPreviewViewerBodyAndCoreScript +
+    widgetPreviewViewerSelectionScript +
+    widgetPreviewViewerScriptTail;
 
-const _widgetPreviewViewerHeadAndDom =
-    '$widgetPreviewViewerHeadStyles\n'
+const _widgetPreviewViewerBodyAndCoreScript =
     r'''
-</head>
 <body>
 <div id="app-root">
   <div class="header-bar">
@@ -64,6 +66,7 @@ const _widgetPreviewViewerHeadAndDom =
         <button id="zoom-in-btn" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
       </div>
     </div>
+    <button id="select-mode-btn" class="ctrl-btn" type="button" aria-pressed="false" title="Select regions in previews (or hold Shift + drag)">Select</button>
     <button id="sync-btn" type="button">Sync Reload</button>
   </div>
   <div id="diag-drawer" class="diag-drawer" hidden></div>
@@ -72,19 +75,19 @@ const _widgetPreviewViewerHeadAndDom =
     <div id="stage-message" class="stage-message" hidden>Waiting for widget preview result...</div>
     <div id="gallery-root" class="gallery-root" hidden></div>
     <div id="image-wrap" hidden>
-      <img id="preview-img" alt="Rendered widget preview">
-      <div id="pin-marker" hidden>
-        <div class="pin-dot"></div>
-        <div id="pin-tag" class="pin-tag"></div>
+      <div id="stage-canvas" class="stage-canvas">
+        <img id="preview-img" alt="Rendered widget preview" draggable="false">
+        <div id="selection-layer" class="selection-layer"></div>
+        <div id="marquee-box" class="marquee-box" hidden></div>
       </div>
     </div>
   </div>
   <div id="pin-bar" class="pin-bar" hidden>
-    <span id="pin-coords" class="pin-coords"></span>
-    <input id="pin-note" type="text" placeholder="Describe feedback at this point..." aria-label="Annotation note">
-    <button id="attach-btn" type="button" hidden>Attach to Prompt</button>
-    <button id="ask-btn" class="btn-primary" type="button" hidden>Ask Agent</button>
-    <button id="clear-pin-btn" type="button" title="Clear pin" aria-label="Clear pin">&times;</button>
+    <div id="pin-chips" class="pin-chips"></div>
+    <button id="pin-clear" type="button" title="Clear selections">Clear</button>
+    <input id="pin-note" type="text" placeholder="Describe change for selected regions..." aria-label="Annotation note">
+    <button id="attach-btn" type="button" hidden>Attach to Chat</button>
+    <button id="ask-btn" class="btn-primary" type="button" hidden disabled>Send</button>
   </div>
   <div class="status-bar">
     <span id="status-text" class="status-text">Initializing...</span>
@@ -114,13 +117,15 @@ const _widgetPreviewViewerHeadAndDom =
   const diagBadge = el('diag-badge'), liveBtn = el('live-btn');
   const themeLightBtn = el('theme-light'), themeDarkBtn = el('theme-dark');
   const viewportSelect = el('viewport-select'), widthInput = el('width-input'), heightInput = el('height-input');
-  const textScaleSelect = el('text-scale-select'), syncBtn = el('sync-btn'), diagDrawer = el('diag-drawer');
+  const textScaleSelect = el('text-scale-select'), selectModeBtn = el('select-mode-btn'), syncBtn = el('sync-btn');
+  const diagDrawer = el('diag-drawer');
   const zoomOutBtn = el('zoom-out-btn'), zoomResetBtn = el('zoom-reset-btn'), zoomInBtn = el('zoom-in-btn');
   const stageEl = el('stage'), loadingBadge = el('loading-badge'), stageMessage = el('stage-message');
-  const galleryRoot = el('gallery-root'), imageWrap = el('image-wrap'), previewImg = el('preview-img');
-  const pinMarker = el('pin-marker'), pinTag = el('pin-tag'), pinBar = el('pin-bar'), pinCoords = el('pin-coords');
+  const galleryRoot = el('gallery-root'), imageWrap = el('image-wrap'), stageCanvas = el('stage-canvas');
+  const previewImg = el('preview-img'), selectionLayer = el('selection-layer'), marqueeBox = el('marquee-box');
+  const pinBar = el('pin-bar'), pinChips = el('pin-chips'), pinClearBtn = el('pin-clear');
   const pinNoteInput = el('pin-note'), attachBtn = el('attach-btn'), askBtn = el('ask-btn');
-  const clearPinBtn = el('clear-pin-btn'), statusText = el('status-text'), metaText = el('meta-text');
+  const statusText = el('status-text'), metaText = el('meta-text');
 
   const state = {
     initialized: false, hostCapabilities: {}, hostContext: {},
@@ -128,7 +133,8 @@ const _widgetPreviewViewerHeadAndDom =
     width: null, height: null, devicePixelRatio: null, brightness: null, textScaleFactor: null, zoom: null,
     renderedWidth: null, renderedHeight: null, pixelRatio: 1, imageBase64: null,
     hasErrors: false, diagnostics: [], compileError: null, diagnosticsExpanded: false,
-    webPreviewUri: null, livePreviewUrl: null, sidecarUri: null, legacySidecarUri: null, pin: null,
+    webPreviewUri: null, livePreviewUrl: null, sidecarUri: null, legacySidecarUri: null,
+    selections: [], selectMode: false, contextAttached: false, attaching: false, sending: false,
     gallerySnapshot: null, renderedGallerySnapshotId: 0, galleryLazyEpoch: 0,
     renderSeq: 0, rendering: false, toolResultReceived: false, sizeReportingReady: false,
     imageDecodeSeq: 0, imageDecodePending: false, pendingSrc: null, lastCommittedSrc: null,
@@ -285,6 +291,7 @@ const _widgetPreviewViewerHeadAndDom =
     const caps = state.hostCapabilities || {};
     attachBtn.hidden = !caps.updateModelContext;
     askBtn.hidden = !caps.message;
+    syncSelectionActionButtons();
     const canCallTools = Boolean(caps.serverTools);
     const hasTarget = Boolean(state.root && state.previewId);
     const totalPreviews = getTotalPreviewCount();
@@ -340,6 +347,7 @@ const _widgetPreviewViewerHeadAndDom =
     textScaleSelect.value = scaleValue;
 
     syncZoomUI();
+    syncSelectModeUI();
     renderPreviewDropdownOptions();
     updateCapabilityUI();
   }
@@ -505,6 +513,7 @@ const _widgetPreviewViewerHeadAndDom =
     applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
     previewImg.src = nextSrc;
     state.lastCommittedSrc = nextSrc;
+    renderSelectionOverlaysForTarget(selectionLayer, state.previewId);
     state.sizeReportingReady = true;
     reportSizeChanged();
   }
@@ -521,8 +530,14 @@ const _widgetPreviewViewerHeadAndDom =
     thumbWrap.textContent = '';
     applyThumbAspectRatio(thumbWrap, item);
     if (predecodedSrc) {
+      const itemId = item.previewId || item.id || '';
+      const cardCanvas = document.createElement('div');
+      cardCanvas.className = 'gallery-stage-canvas';
+      cardCanvas.dataset.previewId = itemId;
+
       const img = document.createElement('img');
       img.className = 'gallery-thumb-img';
+      img.draggable = false;
       img.alt = shortPreviewLabel(item);
       if (typeof item.renderedWidth === 'number' && item.renderedWidth > 0 &&
           typeof item.renderedHeight === 'number' && item.renderedHeight > 0) {
@@ -530,7 +545,19 @@ const _widgetPreviewViewerHeadAndDom =
         img.height = Math.round(item.renderedHeight);
       }
       img.src = predecodedSrc;
-      thumbWrap.appendChild(img);
+
+      const layer = document.createElement('div');
+      layer.className = 'selection-layer';
+      const marquee = document.createElement('div');
+      marquee.className = 'marquee-box';
+      marquee.hidden = true;
+
+      cardCanvas.appendChild(img);
+      cardCanvas.appendChild(layer);
+      cardCanvas.appendChild(marquee);
+      bindGalleryCardSelection(thumbWrap, cardCanvas, img, marquee, item);
+      renderSelectionOverlaysForTarget(layer, itemId);
+      thumbWrap.appendChild(cardCanvas);
       return;
     }
     const note = document.createElement('div');
@@ -640,12 +667,19 @@ const _widgetPreviewViewerHeadAndDom =
         if (itemId) {
           cardThumbMap.set(itemId, thumbWrap);
           cardBadgeMap.set(itemId, badge);
-          const activate = () => selectPreviewTarget(itemId);
+          const activate = (ev) => {
+            if (state.selectMode || suppressNextGalleryCardClick || (ev && ev.shiftKey)) return;
+            if (ev && ev.target && typeof ev.target.closest === 'function' &&
+                ev.target.closest('.selection-remove-btn')) {
+              return;
+            }
+            selectPreviewTarget(itemId);
+          };
           card.addEventListener('click', activate);
           card.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter' || ev.key === ' ') {
               ev.preventDefault();
-              activate();
+              if (!state.selectMode) selectPreviewTarget(itemId);
             }
           });
         }
@@ -754,10 +788,11 @@ const _widgetPreviewViewerHeadAndDom =
       state.lastCommittedSrc = null;
       previewImg.removeAttribute('src');
       applyPreviewImageDimensions(null, null);
+      selectionLayer.textContent = '';
+      marqueeBox.hidden = true;
       imageWrap.hidden = true;
-      pinMarker.hidden = true;
-      pinBar.hidden = true;
       applyGalleryZoomStyles();
+      syncSelectModeUI();
 
       const snapshot = state.gallerySnapshot;
       if (snapshot && snapshot.items.length > 0 && !state.compileError) {
@@ -766,6 +801,7 @@ const _widgetPreviewViewerHeadAndDom =
         if (state.renderedGallerySnapshotId !== snapshot.id) {
           renderGalleryDom(snapshot);
         } else {
+          renderAllSelectionOverlays();
           state.sizeReportingReady = true;
         }
       } else {
@@ -790,6 +826,7 @@ const _widgetPreviewViewerHeadAndDom =
         if (showPlaceholder) state.sizeReportingReady = true;
       }
 
+      renderSelectionBar();
       const metaParts = [];
       if (snapshot) metaParts.push(snapshot.totalCount + (snapshot.totalCount === 1 ? ' preview' : ' previews'));
       if (state.width !== null && state.height !== null) metaParts.push(Math.round(state.width) + '\u00d7' + Math.round(state.height));
@@ -810,6 +847,7 @@ const _widgetPreviewViewerHeadAndDom =
         if (state.pendingSrc !== nextSrc) swapPreviewImage(nextSrc);
       } else {
         applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
+        renderSelectionOverlaysForTarget(selectionLayer, state.previewId);
         state.sizeReportingReady = true;
       }
     } else {
@@ -819,6 +857,8 @@ const _widgetPreviewViewerHeadAndDom =
       state.lastCommittedSrc = null;
       previewImg.removeAttribute('src');
       applyPreviewImageDimensions(null, null);
+      selectionLayer.textContent = '';
+      marqueeBox.hidden = true;
       imageWrap.hidden = true;
       const showPlaceholder =
         state.toolResultReceived || state.rendering || Boolean(state.compileError) || state.sizeReportingReady;
@@ -841,18 +881,7 @@ const _widgetPreviewViewerHeadAndDom =
       if (showPlaceholder) state.sizeReportingReady = true;
     }
 
-    if (state.pin && state.imageBase64) {
-      pinMarker.hidden = false;
-      pinMarker.style.left = state.pin.relX * 100 + '%';
-      pinMarker.style.top = state.pin.relY * 100 + '%';
-      pinTag.textContent = '(' + state.pin.x + ', ' + state.pin.y + ')';
-      pinCoords.textContent = 'Pin (' + state.pin.x + ', ' + state.pin.y + ')';
-      pinBar.hidden = false;
-    } else {
-      pinMarker.hidden = true;
-      pinBar.hidden = true;
-    }
-
+    renderSelectionBar();
     const metaParts = [];
     if (state.renderedWidth !== null && state.renderedHeight !== null) {
       metaParts.push(Math.round(state.renderedWidth) + '\u00d7' + Math.round(state.renderedHeight) + ' @ ' + (state.pixelRatio || 1) + 'x');
@@ -862,11 +891,5 @@ const _widgetPreviewViewerHeadAndDom =
     if (state.zoom !== null) metaParts.push(Math.round(state.zoom * 100) + '% zoom');
     metaText.textContent = metaParts.join(' | ');
     reportSizeChanged();
-  }
-
-  function clearPin() {
-    state.pin = null;
-    pinNoteInput.value = '';
-    renderStage();
   }
 ''';

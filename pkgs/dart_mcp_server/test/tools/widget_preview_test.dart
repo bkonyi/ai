@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:dart_mcp/client.dart';
@@ -2399,8 +2400,10 @@ Found 2 Dart Tooling Daemon instance(s):
           contains('focusCachedGalleryItem'),
           contains('restoreGalleryFromSnapshot'),
           contains('Interact Live (60fps)'),
-          contains('Attach to Prompt'),
-          contains('Ask Agent'),
+          contains('Attach to Chat'),
+          contains('Send'),
+          contains('save_widget_preview_selection'),
+          contains('widget-preview://selection/latest'),
         ]),
       );
     });
@@ -3867,8 +3870,7 @@ window.addEventListener('message', (ev) => {
     while (!window.sentMessages.some((m) => m.method === 'ui/notifications/initialized')) {
       await new Promise((r) => setTimeout(r, 10));
     }
-    const cw = f.contentWindow;
-    const doc = f.contentDocument;
+    const {contentWindow: cw, contentDocument: doc} = f;
     const q = (sel) => doc.querySelector(sel);
 
     // 1. Before tool-result: buttons disabled and Ctrl+/wheel do NOT swallow host zoom.
@@ -3944,20 +3946,20 @@ window.addEventListener('message', (ev) => {
       clientX: r300.left + r300.width * 0.5,
       clientY: r300.top + r300.height * 0.5
     }));
-    const pinAt300 = q('#pin-coords').textContent;
+    const pinAt300 = Array.from(doc.querySelectorAll('#pin-chips .pin-chip > span')).map((el) => el.textContent);
 
-    // Zoom down to 50% (0.5): marker % stays at 50%/50% and clicking (50%, 50%) gives identical logical coords!
+    // Zoom down to 50% (0.5): marker % stays at 50%/50% and clicking (50%, 50%) appends identical logical coords!
     for (let i = 0; i < 10; i++) q('#zoom-out-btn').click();
     const readout50 = q('#zoom-reset-btn').textContent;
-    const markerLeftAt50 = q('#pin-marker').style.left;
-    const markerTopAt50 = q('#pin-marker').style.top;
+    const markerLeftAt50 = q('.selection-point').style.left;
+    const markerTopAt50 = q('.selection-point').style.top;
     const r50 = img.getBoundingClientRect();
     img.dispatchEvent(new cw.MouseEvent('click', {
       bubbles: true,
       clientX: r50.left + r50.width * 0.5,
       clientY: r50.top + r50.height * 0.5
     }));
-    const pinAt50 = q('#pin-coords').textContent;
+    const pinAt50 = Array.from(doc.querySelectorAll('#pin-chips .pin-chip > span')).map((el) => el.textContent);
 
     // Trackpad pinch accumulation: -12px (<36px) does not step; 3x -15px (-45px) steps once (50% -> 75%).
     stage.dispatchEvent(new cw.WheelEvent('wheel', {deltaY: -12, ctrlKey: true, bubbles: true, cancelable: true}));
@@ -4091,12 +4093,12 @@ window.addEventListener('message', (ev) => {
 
         expect(res['readout300'], '300%');
         expect(res['topLeftSafe'], isTrue);
-        expect(res['pinAt300'], 'Pin (200, 300)');
+        expect(res['pinAt300'], ['#1 (200, 300)']);
 
         expect(res['readout50'], '50%');
         expect(res['markerLeftAt50'], '50%');
         expect(res['markerTopAt50'], '50%');
-        expect(res['pinAt50'], 'Pin (200, 300)');
+        expect(res['pinAt50'], ['#1 (200, 300)', '#2 (200, 300)']);
 
         expect(res['afterSmallPinch'], '50%');
         expect(res['afterAccumPinch'], '75%');
@@ -4200,6 +4202,1263 @@ window.addEventListener('message', (ev) => {
           await dtdBroker.close();
         }
       }
+    });
+
+    test('save_widget_preview_selection registers app-only visibility, syncs '
+        'metadata to DTD setSelection, and exposes JSON + PNG blobs on '
+        'widget-preview://selection/latest', () async {
+      final toolsResult = await client.listTools(ListToolsRequest());
+      final saveTool = toolsResult.tools.singleWhere(
+        (tool) => tool.name == ToolNames.saveWidgetPreviewSelection.name,
+      );
+      expect((saveTool as Map<String, Object?>)['_meta'], {
+        'ui': {
+          'visibility': ['app'],
+        },
+      });
+
+      final resourcesResult = await client.listResources(
+        ListResourcesRequest(),
+      );
+      final selectionResource = resourcesResult.resources.singleWhere(
+        (resource) =>
+            resource.uri == WidgetPreviewSupport.widgetPreviewSelectionUri,
+      );
+      expect(selectionResource.uri, 'widget-preview://selection/latest');
+      expect(selectionResource.mimeType, 'application/json');
+
+      // Empty read before any selections are saved.
+      final initialRead = await client.readResource(
+        ReadResourceRequest(
+          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+        ),
+      );
+      expect(initialRead.contents, hasLength(1));
+      final initialJson =
+          jsonDecode((initialRead.contents.single as TextResourceContents).text)
+              as Map<String, Object?>;
+      expect(initialJson['count'], 0);
+      expect(initialJson['selections'], isEmpty);
+
+      // 1. Older DTD session without `setSelection` (-32601) is ignored
+      //    gracefully without failing `save_widget_preview_selection`.
+      final legacyDtd = await _FakeDtdBroker.start();
+      addTearDown(legacyDtd.close);
+      legacyDtd.registerPreviewSession(
+        previewService: 'widget-preview-older-sel',
+        scaffoldService: 'PreviewScaffold-older-sel',
+        projectRoot: _projectPath,
+      );
+      await client.callTool(
+        CallToolRequest(
+          name: DartToolingDaemonSupport.dtdTool.name,
+          arguments: {
+            ParameterNames.command: DtdCommand.connect,
+            ParameterNames.uri: legacyDtd.uri.toString(),
+          },
+        ),
+      );
+
+      final firstSave = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.saveWidgetPreviewSelection.name,
+          arguments: {
+            ParameterNames.projectRoot: projectRoot.uri,
+            ParameterNames.selections: [
+              {
+                'id': 'sel-1',
+                'index': 1,
+                'kind': 'region',
+                'previewId': 'package:my_app/card.dart::cardPreview',
+                'previewName': 'Card',
+                'x': 20,
+                'y': 10,
+                'width': 180,
+                'height': 64,
+                'previewWidth': 320,
+                'previewHeight': 240,
+                'brightness': 'dark',
+                'textScale': 1.3,
+                'zoom': 2.0,
+                'croppedImageBase64': _samplePngBase64,
+              },
+              {
+                'id': 'sel-2',
+                'index': 2,
+                'kind': 'point',
+                'previewId': 'package:my_app/card.dart::cardPreview',
+                'x': 42,
+                'y': 18,
+                'width': 0,
+                'height': 0,
+                'previewWidth': 320,
+                'previewHeight': 240,
+                'brightness': 'dark',
+                'textScale': 1.3,
+                'zoom': 2.0,
+              },
+              {
+                'id': 'sel-3',
+                'index': 3,
+                'kind': 'region',
+                'previewId': 'package:my_app/other.dart::otherPreview',
+                'x': 5,
+                'y': 6,
+                'width': 30,
+                'height': 20,
+                'previewWidth': 100,
+                'previewHeight': 80,
+                'brightness': 'default',
+              },
+            ],
+          },
+        ),
+      );
+      expect(firstSave.isError, isNot(true));
+      expect(firstSave.structuredContent!['count'], 3);
+      expect(firstSave.structuredContent!['cropCount'], 1);
+
+      final savedRead = await client.readResource(
+        ReadResourceRequest(
+          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+        ),
+      );
+      expect(savedRead.contents, hasLength(2));
+      expect(savedRead.contents[0].isText, isTrue);
+      expect(savedRead.contents[1].isBlob, isTrue);
+
+      final textPart = savedRead.contents[0] as TextResourceContents;
+      expect(textPart.uri, 'widget-preview://selection/latest');
+      expect(textPart.mimeType, 'application/json');
+      final decoded = jsonDecode(textPart.text) as Map<String, Object?>;
+      expect(decoded['count'], 3);
+      expect(decoded['updatedAt'], isA<String>());
+      expect(decoded['projectRoot'], _projectPath);
+      final savedSelections = (decoded['selections'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(savedSelections, hasLength(3));
+      expect(
+        savedSelections[0].containsKey('croppedImageBase64'),
+        isFalse,
+        reason: 'JSON metadata must omit raw croppedImageBase64',
+      );
+      expect(savedSelections[0]['x'], 20);
+      expect(savedSelections[0]['y'], 10);
+      expect(savedSelections[0]['width'], 180);
+      expect(savedSelections[0]['height'], 64);
+      expect(
+        savedSelections[0]['cropUri'],
+        'widget-preview://selection/latest#crop-1',
+      );
+      expect(savedSelections[1]['kind'], 'point');
+      expect(savedSelections[1]['x'], 42);
+      expect(savedSelections[1]['y'], 18);
+      expect(savedSelections[2].containsKey('cropUri'), isFalse);
+
+      final blobPart = savedRead.contents[1] as BlobResourceContents;
+      expect(blobPart.uri, 'widget-preview://selection/latest#crop-1');
+      expect(blobPart.mimeType, 'image/png');
+      expect(blobPart.blob, _samplePngBase64);
+
+      await client.callTool(
+        CallToolRequest(
+          name: DartToolingDaemonSupport.dtdTool.name,
+          arguments: {ParameterNames.command: DtdCommand.disconnect},
+        ),
+      );
+
+      // 2. Active DTD session supporting `setSelection` and `getSelection`
+      //    stamps its own later broker-side `updatedAt` in `setSelection`,
+      //    echoes the non-image metadata from `getSelection`, preserves local
+      //    PNG crops on subsequent reads without running DTD `--list` scans,
+      //    and supersedes local state only when a newer unacknowledged `/live`
+      //    selection arrives.
+      final liveDtd = await _FakeDtdBroker.start();
+      addTearDown(liveDtd.close);
+      final receivedSetSelectionCalls = <Map<String, Object?>>[];
+      Map<String, Object?>? liveSelectionState;
+      liveDtd
+        ..registerPreviewSession(
+          previewService: 'widget-preview-live-sel',
+          scaffoldService: 'PreviewScaffold-live-sel',
+          projectRoot: _projectPath,
+        )
+        ..registerServiceMethod('widget-preview-live-sel', 'setSelection', (
+          params,
+        ) {
+          receivedSetSelectionCalls.add(params);
+          final selections =
+              (params['selections'] as List<Object?>?) ?? const <Object?>[];
+          final brokerUpdatedAt = DateTime.now()
+              .toUtc()
+              .add(const Duration(minutes: 1))
+              .toIso8601String();
+          liveSelectionState = {
+            'type': 'WidgetPreviewSelection',
+            'selections': selections,
+            'count': selections.length,
+            'updatedAt': brokerUpdatedAt,
+          };
+          return {
+            'type': 'Success',
+            'count': selections.length,
+            'updatedAt': brokerUpdatedAt,
+          };
+        })
+        ..registerServiceMethod(
+          'widget-preview-live-sel',
+          'getSelection',
+          (_) => liveSelectionState ?? {'type': 'WidgetPreviewSelection'},
+        );
+
+      await client.callTool(
+        CallToolRequest(
+          name: DartToolingDaemonSupport.dtdTool.name,
+          arguments: {
+            ParameterNames.command: DtdCommand.connect,
+            ParameterNames.uri: liveDtd.uri.toString(),
+          },
+        ),
+      );
+
+      processManager.ranCommands.clear();
+      final syncedSave = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.saveWidgetPreviewSelection.name,
+          arguments: {
+            ParameterNames.projectRoot: projectRoot.uri,
+            ParameterNames.selections: [
+              {
+                'kind': 'region',
+                'previewId': 'package:my_app/card.dart::cardPreview',
+                'x': 12,
+                'y': 14,
+                'width': 60,
+                'height': 40,
+                'previewWidth': 300,
+                'previewHeight': 200,
+                'croppedImageBase64': _samplePngBase64,
+              },
+            ],
+          },
+        ),
+      );
+      expect(syncedSave.isError, isNot(true));
+      expect(receivedSetSelectionCalls, hasLength(1));
+      final forwardedSelections =
+          (receivedSetSelectionCalls.single['selections'] as List<Object?>)
+              .cast<Map<String, Object?>>();
+      expect(forwardedSelections.single['id'], 'sel-1');
+      expect(
+        forwardedSelections.single.containsKey('croppedImageBase64'),
+        isFalse,
+      );
+
+      // Reading `widget-preview://selection/latest` while `getSelection` echoes
+      // the broker-acknowledged `setSelection` payload MUST preserve the local
+      // PNG crop blob AND skip `dart tooling-daemon --list` discovery.
+      final readAfterBrokerEcho = await client.readResource(
+        ReadResourceRequest(
+          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+        ),
+      );
+      expect(processManager.ranCommands, isEmpty);
+      expect(readAfterBrokerEcho.contents, hasLength(2));
+      final echoDecoded =
+          jsonDecode(
+                (readAfterBrokerEcho.contents[0] as TextResourceContents).text,
+              )
+              as Map<String, Object?>;
+      final echoSelections = (echoDecoded['selections'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(echoSelections.single['hasCrop'], isTrue);
+      expect(
+        echoSelections.single['cropUri'],
+        'widget-preview://selection/latest#crop-1',
+      );
+      final echoBlob = readAfterBrokerEcho.contents[1] as BlobResourceContents;
+      expect(echoBlob.uri, 'widget-preview://selection/latest#crop-1');
+      expect(echoBlob.blob, _samplePngBase64);
+
+      // Simulate a newer unacknowledged selection coming from `/live` over DTD.
+      final futureUpdatedAt = DateTime.now()
+          .toUtc()
+          .add(const Duration(minutes: 5))
+          .toIso8601String();
+      liveSelectionState = {
+        'type': 'WidgetPreviewSelection',
+        'updatedAt': futureUpdatedAt,
+        'selections': [
+          {
+            'id': 'sel-1',
+            'index': 1,
+            'kind': 'region',
+            'previewId': 'package:my_app/live.dart::liveHero',
+            'previewName': 'Live Hero',
+            'x': 50,
+            'y': 25,
+            'width': 140,
+            'height': 90,
+            'previewWidth': 400,
+            'previewHeight': 300,
+            'brightness': 'light',
+            'textScale': 1.0,
+            'zoom': 1.5,
+            'widgets': [
+              {
+                'widget': 'FilledButton',
+                'text': 'Upgrade',
+                'x': 52,
+                'y': 28,
+                'width': 120,
+                'height': 40,
+              },
+            ],
+          },
+        ],
+      };
+
+      final liveRead = await client.readResource(
+        ReadResourceRequest(
+          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+        ),
+      );
+      expect(processManager.ranCommands, isEmpty);
+      expect(liveRead.contents, hasLength(1));
+      final liveDecoded =
+          jsonDecode((liveRead.contents.single as TextResourceContents).text)
+              as Map<String, Object?>;
+      expect(liveDecoded['updatedAt'], futureUpdatedAt);
+      expect(liveDecoded['projectRoot'], _projectPath);
+      expect(liveDecoded['count'], 1);
+      final liveSelections = (liveDecoded['selections'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(
+        liveSelections.single['previewId'],
+        'package:my_app/live.dart::liveHero',
+      );
+      expect(liveSelections.single['width'], 140);
+      expect(liveSelections.single['height'], 90);
+      final liveWidgets = (liveSelections.single['widgets'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(liveWidgets.single['widget'], 'FilledButton');
+      expect(liveWidgets.single['text'], 'Upgrade');
+
+      // When `/live` selection is cleared, the non-mutated local snapshot and
+      // its PNG crop remain intact in memory.
+      liveSelectionState = null;
+      final restoredLocalRead = await client.readResource(
+        ReadResourceRequest(
+          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+        ),
+      );
+      expect(restoredLocalRead.contents, hasLength(2));
+      expect(
+        (restoredLocalRead.contents[1] as BlobResourceContents).blob,
+        _samplePngBase64,
+      );
+    });
+
+    test('save_widget_preview_selection isolates multi-project DTD sessions '
+        'and validates malformed or oversized inputs', () async {
+      final otherRoot = testHarness.rootForPath(_otherProjectPath);
+      testHarness.mcpClient.addRoot(otherRoot);
+
+      final dtdA = await _FakeDtdBroker.start();
+      final dtdB = await _FakeDtdBroker.start();
+      addTearDown(dtdA.close);
+      addTearDown(dtdB.close);
+
+      var setCallsA = 0;
+      var setCallsB = 0;
+      final remoteBTime = DateTime.now()
+          .toUtc()
+          .add(const Duration(minutes: 10))
+          .toIso8601String();
+
+      dtdA
+        ..registerPreviewSession(
+          previewService: 'widget-preview-proj-a',
+          scaffoldService: 'PreviewScaffold-proj-a',
+          projectRoot: _projectPath,
+        )
+        ..registerServiceMethod('widget-preview-proj-a', 'setSelection', (_) {
+          setCallsA++;
+          return {'type': 'Success', 'updatedAt': remoteBTime};
+        })
+        ..registerServiceMethod(
+          'widget-preview-proj-a',
+          'getSelection',
+          (_) => {'type': 'WidgetPreviewSelection'},
+        );
+
+      dtdB
+        ..registerPreviewSession(
+          previewService: 'widget-preview-proj-b',
+          scaffoldService: 'PreviewScaffold-proj-b',
+          projectRoot: _otherProjectPath,
+        )
+        ..registerServiceMethod('widget-preview-proj-b', 'setSelection', (_) {
+          setCallsB++;
+          return {'type': 'Success', 'updatedAt': remoteBTime};
+        })
+        ..registerServiceMethod(
+          'widget-preview-proj-b',
+          'getSelection',
+          (_) => {
+            'type': 'WidgetPreviewSelection',
+            'updatedAt': remoteBTime,
+            'selections': [
+              {
+                'id': 'sel-1',
+                'index': 1,
+                'kind': 'point',
+                'previewId': 'package:other/leak.dart::leakedPreview',
+                'x': 9,
+                'y': 9,
+                'width': 0,
+                'height': 0,
+                'previewWidth': 100,
+                'previewHeight': 100,
+              },
+            ],
+          },
+        );
+
+      for (final broker in [dtdA, dtdB]) {
+        await client.callTool(
+          CallToolRequest(
+            name: DartToolingDaemonSupport.dtdTool.name,
+            arguments: {
+              ParameterNames.command: DtdCommand.connect,
+              ParameterNames.uri: broker.uri.toString(),
+            },
+          ),
+        );
+      }
+
+      // 1. With 2 workspace roots and `projectRoot` omitted, neither DTD
+      //    receives `setSelection` and reading does not leak from the other
+      //    project.
+      final unscopedSave = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.saveWidgetPreviewSelection.name,
+          arguments: {
+            ParameterNames.selections: [
+              {
+                'kind': 'point',
+                'previewId': 'package:my_app/local.dart::localPin',
+                'x': 4,
+                'y': 8,
+                'previewWidth': 100,
+                'previewHeight': 100,
+              },
+            ],
+          },
+        ),
+      );
+      expect(unscopedSave.isError, isNot(true));
+      expect(setCallsA, 0);
+      expect(setCallsB, 0);
+
+      final unscopedRead = await client.readResource(
+        ReadResourceRequest(
+          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+        ),
+      );
+      final unscopedJson =
+          jsonDecode(
+                (unscopedRead.contents.single as TextResourceContents).text,
+              )
+              as Map<String, Object?>;
+      expect(unscopedJson['projectRoot'], isNull);
+      final unscopedSelections = (unscopedJson['selections'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(
+        unscopedSelections.single['previewId'],
+        'package:my_app/local.dart::localPin',
+      );
+
+      // 2. Explicit `projectRoot` targets ONLY project A's DTD, ignores
+      //    project B's DTD on both save and read, and stores snapshots per
+      //    project root so saving for project B does not overwrite project A's
+      //    crops.
+      final scopedSave = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.saveWidgetPreviewSelection.name,
+          arguments: {
+            ParameterNames.projectRoot: projectRoot.uri,
+            ParameterNames.selections: [
+              {
+                'kind': 'region',
+                'previewId': 'package:my_app/scoped.dart::scopedPin',
+                'x': 15,
+                'y': 25,
+                'width': 40,
+                'height': 30,
+                'previewWidth': 120,
+                'previewHeight': 120,
+                'croppedImageBase64': _samplePngBase64,
+              },
+            ],
+          },
+        ),
+      );
+      expect(scopedSave.isError, isNot(true));
+      expect(setCallsA, 1);
+      expect(setCallsB, 0);
+
+      final scopedRead = await client.readResource(
+        ReadResourceRequest(
+          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+        ),
+      );
+      expect(scopedRead.contents, hasLength(2));
+      final scopedJson =
+          jsonDecode((scopedRead.contents[0] as TextResourceContents).text)
+              as Map<String, Object?>;
+      expect(scopedJson['projectRoot'], _projectPath);
+      final scopedSelections = (scopedJson['selections'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(
+        scopedSelections.single['previewId'],
+        'package:my_app/scoped.dart::scopedPin',
+      );
+
+      final saveForProjectB = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.saveWidgetPreviewSelection.name,
+          arguments: {
+            ParameterNames.projectRoot: otherRoot.uri,
+            ParameterNames.selections: [
+              {
+                'kind': 'point',
+                'previewId': 'package:other/b.dart::pinB',
+                'x': 2,
+                'y': 3,
+                'previewWidth': 80,
+                'previewHeight': 80,
+              },
+            ],
+          },
+        ),
+      );
+      expect(saveForProjectB.isError, isNot(true));
+      expect(setCallsA, 1);
+      expect(setCallsB, 1);
+
+      // Removing `otherRoot` narrows back to project A; project A's stored
+      // snapshot and PNG crop are preserved intact.
+      testHarness.mcpClient.removeRoot(otherRoot);
+      final projectAReadAfterB = await client.readResource(
+        ReadResourceRequest(
+          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+        ),
+      );
+      expect(projectAReadAfterB.contents, hasLength(2));
+      final projectAJsonAfterB =
+          jsonDecode(
+                (projectAReadAfterB.contents[0] as TextResourceContents).text,
+              )
+              as Map<String, Object?>;
+      expect(projectAJsonAfterB['projectRoot'], _projectPath);
+      expect(
+        ((projectAJsonAfterB['selections'] as List<Object?>).single
+            as Map<String, Object?>)['previewId'],
+        'package:my_app/scoped.dart::scopedPin',
+      );
+      testHarness.mcpClient.addRoot(otherRoot);
+
+      // 3. Unapproved explicit `projectRoot` is rejected.
+      final unapprovedSave = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.saveWidgetPreviewSelection.name,
+          arguments: {
+            ParameterNames.projectRoot: 'file:///unapproved_outside_root',
+            ParameterNames.selections: const <Map<String, Object?>>[],
+          },
+        ),
+      );
+      expect(unapprovedSave.isError, isTrue);
+
+      // 4. Malformed field types and server-side count/byte limits return clean
+      //    argument errors without throwing `TypeError`.
+      final oversizedPngBytes = Uint8List((4 * 1024 * 1024) + 16)
+        ..setRange(0, 8, const <int>[
+          0x89,
+          0x50,
+          0x4E,
+          0x47,
+          0x0D,
+          0x0A,
+          0x1A,
+          0x0A,
+        ]);
+      final oversizedPngBase64 = base64Encode(oversizedPngBytes);
+
+      final invalidPayloads = <Map<String, Object?>>[
+        {ParameterNames.selections: 'not-a-list'},
+        {
+          ParameterNames.projectRoot: 123,
+          ParameterNames.selections: const <Object?>[],
+        },
+        {
+          ParameterNames.selections: const <Object?>['not-a-map'],
+        },
+        {
+          ParameterNames.selections: [
+            {'x': '5', 'y': 10},
+          ],
+        },
+        {
+          ParameterNames.selections: [
+            {'x': 5, 'y': 10, 'zoom': '200%'},
+          ],
+        },
+        {
+          ParameterNames.selections: [
+            {'kind': 'polygon', 'x': 5, 'y': 10},
+          ],
+        },
+        {
+          ParameterNames.selections: [
+            {'x': 5, 'y': 10, 'croppedImageBase64': 999},
+          ],
+        },
+        {
+          ParameterNames.selections: [
+            {
+              'kind': 'region',
+              'x': 5,
+              'y': 10,
+              'width': 12,
+              'height': 12,
+              'croppedImageBase64': 'not-valid-png-bytes',
+            },
+          ],
+        },
+        {
+          ParameterNames.selections: [
+            {
+              'kind': 'point',
+              'x': 5,
+              'y': 10,
+              'croppedImageBase64': _samplePngBase64,
+            },
+          ],
+        },
+        {
+          ParameterNames.selections: [
+            {'kind': 'point', 'x': 5, 'y': 10, 'brightness': 'neon'},
+          ],
+        },
+        {
+          ParameterNames.selections: [
+            {'kind': 'point', 'x': 5, 'y': 10, 'zoom': 0},
+          ],
+        },
+        {
+          ParameterNames.selections: List<Map<String, Object?>>.generate(
+            33,
+            (i) => {'kind': 'point', 'x': i, 'y': i},
+          ),
+        },
+        {
+          ParameterNames.selections: [
+            {
+              'kind': 'region',
+              'x': 0,
+              'y': 0,
+              'width': 10,
+              'height': 10,
+              'previewWidth': 100,
+              'previewHeight': 100,
+              'croppedImageBase64': oversizedPngBase64,
+            },
+          ],
+        },
+      ];
+
+      for (final badArgs in invalidPayloads) {
+        final badResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.saveWidgetPreviewSelection.name,
+            arguments: badArgs,
+          ),
+        );
+        expect(badResult.isError, isTrue, reason: '$badArgs');
+      }
+    });
+
+    test('viewer.html executes multi-region selection at 2x zoom, canvas PNG '
+        'cropping, gallery Select mode, and zero-machine-prose ui/message in '
+        'headless Chrome', () async {
+      const localPm = LocalProcessManager();
+      final chromeBin = const [
+        'google-chrome',
+        'chromium',
+        'chromium-browser',
+      ].firstWhereOrNull(localPm.canRun);
+      if (chromeBin == null) {
+        markTestSkipped('No headless Chrome binary available on PATH.');
+        return;
+      }
+
+      final resource = await client.readResource(
+        ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
+      );
+      final viewerHtml =
+          (resource.contents.single as TextResourceContents).text;
+      final escapedSrcdoc = const HtmlEscape(
+        HtmlEscapeMode.attribute,
+      ).convert(viewerHtml);
+
+      final harnessHtml =
+          '''
+<!DOCTYPE html>
+<html>
+<body style="margin:0">
+<iframe id="f" srcdoc="$escapedSrcdoc" style="width:760px;height:680px;border:0"></iframe>
+<pre id="selection-e2e-result"></pre>
+<script>
+window.sentMessages = [];
+let forceSidecarError = false;
+window.addEventListener('message', (ev) => {
+  const msg = ev.data;
+  if (!msg || msg.jsonrpc !== '2.0') return;
+  window.sentMessages.push(msg);
+  if (msg.method === 'ui/initialize') {
+    ev.source.postMessage({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: '2026-01-26',
+        hostCapabilities: {serverTools: true, updateModelContext: true, message: true},
+        hostContext: {theme: 'dark'}
+      }
+    }, '*');
+  } else if (msg.method === 'tools/call') {
+    const toolName = msg.params?.name;
+    if (toolName === 'list_widget_previews') {
+      ev.source.postMessage({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {structuredContent: {previews: []}}
+      }, '*');
+    } else if (toolName === 'save_widget_preview_selection') {
+      ev.source.postMessage({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          content: [{type: 'text', text: '{}'}],
+          structuredContent: {count: (msg.params?.arguments?.selections || []).length}
+        }
+      }, '*');
+    } else {
+      ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
+    }
+  } else if (msg.method === 'ui/update-model-context') {
+    ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
+  } else if (msg.method === 'ui/message') {
+    ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
+  } else if (msg.method === 'com.google.antigravity/toggle-aux-pane') {
+    ev.source.postMessage({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: forceSidecarError ? {isError: true} : {}
+    }, '*');
+  } else if (msg.method === 'ui/open-link') {
+    ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
+  }
+});
+
+function makePngBase64(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#2563eb';
+  ctx.fillRect(0, 0, w / 2, h / 2);
+  ctx.fillStyle = '#16a34a';
+  ctx.fillRect(w / 2, 0, w / 2, h / 2);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(0, h / 2, w / 2, h / 2);
+  ctx.fillStyle = '#ca8a04';
+  ctx.fillRect(w / 2, h / 2, w / 2, h / 2);
+  return c.toDataURL('image/png').replace(/^data:image\\/png;base64,/, '');
+}
+
+function readPngDims(b64) {
+  const bin = atob(b64);
+  if (bin.length < 24 || bin.charCodeAt(0) !== 0x89 || bin.substring(1, 4) !== 'PNG') {
+    throw new Error('Invalid PNG header');
+  }
+  const w = ((bin.charCodeAt(16) << 24) >>> 0) + (bin.charCodeAt(17) << 16) + (bin.charCodeAt(18) << 8) + bin.charCodeAt(19);
+  const h = ((bin.charCodeAt(20) << 24) >>> 0) + (bin.charCodeAt(21) << 16) + (bin.charCodeAt(22) << 8) + bin.charCodeAt(23);
+  return [w, h];
+}
+
+function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
+  const base = {bubbles: true, cancelable: true, button: 0, pointerId: 1, shiftKey: Boolean(opts.shiftKey)};
+  targetEl.dispatchEvent(new cw.PointerEvent('pointerdown', {...base, clientX: x1, clientY: y1}));
+  cw.dispatchEvent(new cw.PointerEvent('pointermove', {...base, clientX: (x1 + x2) / 2, clientY: (y1 + y2) / 2}));
+  const marqueeVisibleMidDrag = opts.checkMarquee ? !opts.checkMarquee.hidden : null;
+  cw.dispatchEvent(new cw.PointerEvent('pointermove', {...base, clientX: x2, clientY: y2}));
+  cw.dispatchEvent(new cw.PointerEvent('pointerup', {...base, clientX: x2, clientY: y2}));
+  return marqueeVisibleMidDrag;
+}
+
+(async () => {
+  const out = document.getElementById('selection-e2e-result');
+  let payload;
+  try {
+    const f = document.getElementById('f');
+    const initDeadline = Date.now() + 10000;
+    while (!window.sentMessages.some((m) => m.method === 'ui/notifications/initialized') && Date.now() < initDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const {contentWindow: cw, contentDocument: doc} = f;
+    const q = (sel) => doc.querySelector(sel);
+    const qa = (sel) => Array.from(doc.querySelectorAll(sel));
+    const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitForDom = async (pred, label, timeoutMs = 10000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!pred() && Date.now() < deadline) {
+        await waitMs(25);
+      }
+      if (!pred()) {
+        throw new Error('Timeout waiting for ' + label + ' cards=' + qa('.gallery-card').length + ' thumbs=' + qa('.gallery-thumb-img').length + ' status=' + q('#status-text')?.textContent);
+      }
+    };
+
+    const png400x200 = makePngBase64(400, 200);
+    cw.postMessage({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: {
+        structuredContent: {
+          root: 'file:///project',
+          previewId: 'package:app/card.dart::heroCard',
+          name: 'Hero Card',
+          renderedWidth: 200,
+          renderedHeight: 100,
+          pixelRatio: 2,
+          brightness: 'dark',
+          textScaleFactor: 1.3,
+          imageBase64: png400x200,
+          hasErrors: true,
+          diagnostics: [{phase: 'paint', kind: 'overflow', summary: 'Right overflowed by 12 pixels'}],
+          webPreviewUri: 'http://localhost:54321',
+          livePreviewUrl: 'http://localhost:54321/live#embed=1&previewId=package%3Aapp%2Fcard.dart%3A%3AheroCard&dtdProxy=keepMe',
+          sidecarUri: 'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&previewId=package%3Aapp%2Fcard.dart%3A%3AheroCard&brightness=dark'
+        }
+      }
+    }, '*');
+    await waitForDom(() => Boolean(q('#preview-img').getAttribute('src')), 'single-img');
+
+    // Zoom to 200% (2.0): Fit -> 100% -> 125% -> 150% -> 175% -> 200%.
+    q('#zoom-reset-btn').click();
+    for (let i = 0; i < 4; i++) q('#zoom-in-btn').click();
+    const zoomReadout = q('#zoom-reset-btn').textContent;
+
+    const stageCanvas = q('#stage-canvas');
+    const imgRect = q('#preview-img').getBoundingClientRect();
+    // At zoom=2.0 on 200x100 logical preview, imgRect is 400x200 CSS px.
+    // Drag #1: (10%, 10%) -> (50%, 60%) => logical (20, 10, 80, 50), natural crop 160x100.
+    const marqueeShown = dragOn(
+      cw, stageCanvas,
+      imgRect.left + imgRect.width * 0.1, imgRect.top + imgRect.height * 0.1,
+      imgRect.left + imgRect.width * 0.5, imgRect.top + imgRect.height * 0.6,
+      {checkMarquee: q('#marquee-box')},
+    );
+    // Drag #2: (60%, 20%) -> (90%, 80%) => logical (120, 20, 60, 60), natural crop 120x120.
+    dragOn(
+      cw, stageCanvas,
+      imgRect.left + imgRect.width * 0.6, imgRect.top + imgRect.height * 0.2,
+      imgRect.left + imgRect.width * 0.9, imgRect.top + imgRect.height * 0.8,
+    );
+    // Point #3 (< 4px): at (25%, 50%) => logical point (50, 50).
+    dragOn(
+      cw, stageCanvas,
+      imgRect.left + imgRect.width * 0.25, imgRect.top + imgRect.height * 0.5,
+      imgRect.left + imgRect.width * 0.25 + 1, imgRect.top + imgRect.height * 0.5 + 1,
+    );
+
+    const boxesBeforeDelete = qa('#selection-layer .selection-box').map((b) => ({
+      id: b.dataset.selectionId,
+      left: b.style.left,
+      top: b.style.top,
+      width: b.style.width,
+      height: b.style.height,
+    }));
+    const chipsBeforeDelete = qa('#pin-chips .pin-chip > span').map((s) => s.textContent);
+
+    // Delete #2 via its overlay badge x button -> remaining selections renumber 1..2!
+    qa('#selection-layer .selection-remove-btn')[1].click();
+    const chipsAfterDelete = qa('#pin-chips .pin-chip > span').map((s) => s.textContent);
+
+    // Zoom down to Fit -> % overlay box stays at 10%/10%/40%/50%!
+    q('#zoom-reset-btn').click();
+    const boxAtFit = (() => {
+      const b = q('#selection-layer .selection-box');
+      return [b.style.left, b.style.top, b.style.width, b.style.height];
+    })();
+
+    // Button states with empty/whitespace #pin-note:
+    const emptyPinBarState = {
+      pinBarHidden: q('#pin-bar').hidden,
+      attachDisabledWhenEmpty: q('#attach-btn').disabled,
+      askDisabledWhenEmpty: q('#ask-btn').disabled,
+      placeholder: q('#pin-note').placeholder,
+    };
+    q('#pin-note').value = '   ';
+    q('#pin-note').dispatchEvent(new cw.Event('input', {bubbles: true}));
+    const askDisabledWhenWhitespace = q('#ask-btn').disabled;
+    const msgCountBeforeEmptyEnter = window.sentMessages.filter((m) => m.method === 'ui/message').length;
+    q('#pin-note').dispatchEvent(new cw.KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+    await new Promise((r) => setTimeout(r, 15));
+    const msgCountAfterEmptyEnter = window.sentMessages.filter((m) => m.method === 'ui/message').length;
+
+    const messagesAfter = (startIdx) => window.sentMessages.filter((_, idx) => idx >= startIdx);
+
+    // Click Attach to Chat (#attach-btn) while #pin-note is empty!
+    q('#pin-note').value = '';
+    q('#pin-note').dispatchEvent(new cw.Event('input', {bubbles: true}));
+    const beforeAttachIdx = window.sentMessages.length;
+    q('#attach-btn').click();
+    for (let i = 0; i < 30; i++) {
+      if (messagesAfter(beforeAttachIdx).some((m) => m.method === 'ui/update-model-context')) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const attachMessages = messagesAfter(beforeAttachIdx);
+    const attachSaveCall = attachMessages.find((m) => m.method === 'tools/call' && m.params?.name === 'save_widget_preview_selection');
+    const attachCtxCall = attachMessages.find((m) => m.method === 'ui/update-model-context');
+    const attachStatus = q('#status-text').textContent;
+    const savedSel1 = attachSaveCall?.params?.arguments?.selections?.[0];
+    const savedSel2 = attachSaveCall?.params?.arguments?.selections?.[1];
+    const crop1Dims = savedSel1?.croppedImageBase64 ? readPngDims(savedSel1.croppedImageBase64) : null;
+
+    // Click #pin-clear -> clears selections, saves [], and clears model context with content: []!
+    const beforeClearIdx = window.sentMessages.length;
+    q('#pin-clear').click();
+    for (let i = 0; i < 30; i++) {
+      if (messagesAfter(beforeClearIdx).some((m) => m.method === 'ui/update-model-context')) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const clearMessages = messagesAfter(beforeClearIdx);
+    const clearSaveArgs = clearMessages.find((m) => m.method === 'tools/call' && m.params?.name === 'save_widget_preview_selection')?.params?.arguments;
+    const clearCtxContent = clearMessages.find((m) => m.method === 'ui/update-model-context')?.params?.content;
+    const pinBarHiddenAfterClear = q('#pin-bar').hidden;
+
+    // Switch to Gallery ("All Previews") with 2 cards (including an 1100x550 image to test 1024px crop cap!).
+    const largePng = makePngBase64(1100, 550);
+    cw.postMessage({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: {
+        structuredContent: {
+          root: 'file:///project',
+          previewId: '*',
+          isGallery: true,
+          totalCount: 2,
+          errorCount: 0,
+          previews: [
+            {id: 'package:app/a.dart::cardA', previewId: 'package:app/a.dart::cardA', name: 'Card A', group: 'Cards', renderedWidth: 220, renderedHeight: 110, pixelRatio: 5, imageBase64: largePng, hasErrors: false, diagnostics: []},
+            {id: 'package:app/b.dart::cardB', previewId: 'package:app/b.dart::cardB', name: 'Card B', group: 'Cards', renderedWidth: 200, renderedHeight: 100, pixelRatio: 2, imageBase64: png400x200, hasErrors: false, diagnostics: []}
+          ],
+          webPreviewUri: 'http://localhost:54321',
+          livePreviewUrl: 'http://localhost:54321/live#embed=1&previewId=*&dtdProxy=keepMe',
+          sidecarUri: 'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&previewId=*'
+        }
+      }
+    }, '*');
+    await waitForDom(() => qa('.gallery-thumb-img').length === 2, 'gallery-imgs');
+
+    // Enable Select mode + step zoom to 125%: verify select=1 + zoom=1.25 + dtdProxy=keepMe forwarding!
+    q('#select-mode-btn').click();
+    q('#zoom-in-btn').click();
+    const selectModeAriaOn = q('#select-mode-btn').getAttribute('aria-pressed');
+    forceSidecarError = true;
+    const beforeLiveIdx = window.sentMessages.length;
+    q('#live-btn').click();
+    for (let i = 0; i < 20; i++) {
+      if (messagesAfter(beforeLiveIdx).some((m) => m.method === 'ui/open-link')) break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const liveMsgs = messagesAfter(beforeLiveIdx);
+    const liveSidecarUri = liveMsgs.find((m) => m.method === 'com.google.antigravity/toggle-aux-pane')?.params?.uri;
+    const liveOpenUrl = liveMsgs.find((m) => m.method === 'ui/open-link')?.params?.url;
+
+    // Drag across full Card A (0..100% -> 1100px source width capped to 1024px!) in Select mode without navigating away!
+    const thumbWraps = qa('.gallery-thumb-wrap');
+    const cardAImg = thumbWraps[0].querySelector('img').getBoundingClientRect();
+    dragOn(cw, thumbWraps[0], cardAImg.left, cardAImg.top, cardAImg.right, cardAImg.bottom);
+    const stillInGalleryAfterSelectModeDrag = !q('#gallery-root').hidden;
+
+    // Escape once exits Select mode while preserving selection #1!
+    cw.dispatchEvent(new cw.KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+    const selectModeAriaAfterEsc = q('#select-mode-btn').getAttribute('aria-pressed');
+    const countAfterFirstEsc = qa('#pin-chips .pin-chip').length;
+
+    // Hold Shift + drag on Card B while Select mode is OFF -> appends #2 without navigating away!
+    const cardBImg = thumbWraps[1].querySelector('img').getBoundingClientRect();
+    dragOn(
+      cw, thumbWraps[1],
+      cardBImg.left + cardBImg.width * 0.2, cardBImg.top + cardBImg.height * 0.2,
+      cardBImg.left + cardBImg.width * 0.7, cardBImg.top + cardBImg.height * 0.7,
+      {shiftKey: true},
+    );
+    const stillInGalleryAfterShiftDrag = !q('#gallery-root').hidden;
+    const multiCardChips = qa('#pin-chips .pin-chip > span').map((s) => s.textContent);
+
+    // Enter user prompt and click Send (#ask-btn)!
+    q('#pin-note').value = 'Increase card border radius';
+    q('#pin-note').dispatchEvent(new cw.Event('input', {bubbles: true}));
+    const askEnabledWithNote = !q('#ask-btn').disabled;
+
+    const beforeSendIdx = window.sentMessages.length;
+    q('#ask-btn').click();
+    for (let i = 0; i < 40; i++) {
+      if (messagesAfter(beforeSendIdx).some((m) => m.method === 'ui/message')) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    const sendMessages = messagesAfter(beforeSendIdx);
+    const sendMethodOrder = sendMessages.filter((m) => m.method && m.method !== 'ui/notifications/size-changed').map((m) => m.method);
+    const sendSaveCall = sendMessages.find((m) => m.method === 'tools/call' && m.params?.name === 'save_widget_preview_selection');
+    const sendCtxCall = sendMessages.find((m) => m.method === 'ui/update-model-context');
+    const sendMsgCall = sendMessages.find((m) => m.method === 'ui/message');
+    const cappedCropDims = readPngDims(sendSaveCall.params.arguments.selections[0].croppedImageBase64);
+    const postSendBarHidden = q('#pin-bar').hidden;
+    const postSendNoteValue = q('#pin-note').value;
+
+    payload = {
+      ok: true,
+      zoomReadout,
+      marqueeShown,
+      boxesBeforeDelete,
+      chipsBeforeDelete,
+      chipsAfterDelete,
+      boxAtFit,
+      emptyPinBarState,
+      askDisabledWhenWhitespace,
+      emptyEnterBlocked: msgCountAfterEmptyEnter === msgCountBeforeEmptyEnter,
+      attachStatus,
+      savedSel1: {
+        id: savedSel1.id, index: savedSel1.index, kind: savedSel1.kind,
+        previewId: savedSel1.previewId, previewName: savedSel1.previewName,
+        x: savedSel1.x, y: savedSel1.y, width: savedSel1.width, height: savedSel1.height,
+        previewWidth: savedSel1.previewWidth, previewHeight: savedSel1.previewHeight,
+        brightness: savedSel1.brightness, textScale: savedSel1.textScale, zoom: savedSel1.zoom,
+        hasCrop: Boolean(savedSel1.croppedImageBase64),
+      },
+      savedSel2: {
+        id: savedSel2.id, index: savedSel2.index, kind: savedSel2.kind,
+        x: savedSel2.x, y: savedSel2.y, width: savedSel2.width, height: savedSel2.height,
+      },
+      crop1Dims,
+      attachCtxBlocks: attachCtxCall?.params?.content,
+      clearSaveCount: clearSaveArgs?.selections?.length,
+      clearCtxContent,
+      pinBarHiddenAfterClear,
+      selectModeAriaOn,
+      liveSidecarUri,
+      liveOpenUrl,
+      stillInGalleryAfterSelectModeDrag,
+      selectModeAriaAfterEsc,
+      countAfterFirstEsc,
+      stillInGalleryAfterShiftDrag,
+      multiCardChips,
+      askEnabledWithNote,
+      sendMethodOrder,
+      sendCtxBlocks: sendCtxCall?.params?.content,
+      sendMsgParams: sendMsgCall?.params,
+      cappedCropDims,
+      postSendBarHidden,
+      postSendNoteValue,
+    };
+  } catch (err) {
+    payload = {ok: false, error: String(err && err.stack || err)};
+  }
+  out.textContent = JSON.stringify(payload);
+})();
+</script>
+</body>
+</html>
+''';
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'wp_selection_dom_',
+      );
+      addTearDown(() async {
+        try {
+          await tempDir.delete(recursive: true);
+        } on FileSystemException {
+          // Ignore cleanup errors.
+        }
+      });
+      final harnessFile = File('${tempDir.path}/harness.html')
+        ..writeAsStringSync(harnessHtml);
+      final userDataDir = Directory('${tempDir.path}/profile')..createSync();
+
+      final procResult = await Process.run(chromeBin, [
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--no-proxy-server',
+        '--user-data-dir=${userDataDir.path}',
+        '--virtual-time-budget=30000',
+        '--dump-dom',
+        harnessFile.uri.toString(),
+      ]).timeout(const Duration(seconds: 30));
+
+      expect(procResult.exitCode, 0, reason: '${procResult.stderr}');
+      final dom = procResult.stdout as String;
+      final match = RegExp(
+        r'<pre id="selection-e2e-result">([^<]+)</pre>',
+      ).firstMatch(dom);
+      expect(match, isNotNull, reason: 'Missing selection-e2e-result in DOM');
+      final rawJson = match!
+          .group(1)!
+          .replaceAll('&quot;', '"')
+          .replaceAll('&amp;', '&')
+          .replaceAll('&lt;', '<')
+          .replaceAll('&gt;', '>');
+      final res = (jsonDecode(rawJson) as Map<Object?, Object?>)
+          .cast<String, Object?>();
+      expect(res['ok'], isTrue, reason: '$res');
+      expect(res['zoomReadout'], '200%');
+      expect(res['marqueeShown'], isTrue);
+      expect(res['chipsBeforeDelete'], ['#1 80x50', '#2 60x60', '#3 (50, 50)']);
+      expect(res['chipsAfterDelete'], ['#1 80x50', '#2 (50, 50)']);
+      expect(res['boxAtFit'], ['10%', '10%', '40%', '50%']);
+
+      final emptyPinBarState = (res['emptyPinBarState'] as Map)
+          .cast<String, Object?>();
+      expect(emptyPinBarState['pinBarHidden'], isFalse);
+      expect(emptyPinBarState['attachDisabledWhenEmpty'], isFalse);
+      expect(emptyPinBarState['askDisabledWhenEmpty'], isTrue);
+      expect(
+        emptyPinBarState['placeholder'],
+        'Describe change for selected regions...',
+      );
+      expect(res['askDisabledWhenWhitespace'], isTrue);
+      expect(res['emptyEnterBlocked'], isTrue);
+
+      expect(res['attachStatus'], 'Attached #1..#2 to chat');
+      expect(res['savedSel1'], {
+        'id': 'sel-1',
+        'index': 1,
+        'kind': 'region',
+        'previewId': 'package:app/card.dart::heroCard',
+        'previewName': 'Hero Card',
+        'x': 20,
+        'y': 10,
+        'width': 80,
+        'height': 50,
+        'previewWidth': 200,
+        'previewHeight': 100,
+        'brightness': 'dark',
+        'textScale': 1.3,
+        'zoom': 2,
+        'hasCrop': true,
+      });
+      expect(res['savedSel2'], {
+        'id': 'sel-2',
+        'index': 2,
+        'kind': 'point',
+        'x': 50,
+        'y': 50,
+        'width': 0,
+        'height': 0,
+      });
+      expect(res['crop1Dims'], [160, 100]);
+
+      final attachCtxBlocks = (res['attachCtxBlocks'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(attachCtxBlocks, hasLength(2));
+      expect(attachCtxBlocks[0]['type'], 'text');
+      expect(
+        attachCtxBlocks[0]['text'] as String,
+        allOf([
+          contains('#1 [region] package:app/card.dart::heroCard'),
+          contains('region {x: 20, y: 10, width: 80, height: 50}'),
+          contains('Right overflowed by 12 pixels'),
+          contains('#2 [point] package:app/card.dart::heroCard'),
+        ]),
+      );
+      expect(attachCtxBlocks[1], {
+        'type': 'resource_link',
+        'uri': 'widget-preview://selection/latest',
+        'name': 'Widget Preview Selection Crops',
+        'description':
+            'Cropped PNG images and coordinates for selected widget preview '
+            'regions',
+        'mimeType': 'application/json',
+      });
+
+      expect(res['clearSaveCount'], 0);
+      expect(res['clearCtxContent'], isEmpty);
+      expect(res['pinBarHiddenAfterClear'], isTrue);
+
+      expect(res['selectModeAriaOn'], 'true');
+      expect(
+        res['liveSidecarUri'] as String,
+        allOf([contains('zoom=1.25'), contains('select=1')]),
+      );
+      expect(
+        res['liveOpenUrl'] as String,
+        allOf([
+          contains('zoom=1.25'),
+          contains('select=1'),
+          contains('dtdProxy=keepMe'),
+        ]),
+      );
+      expect(res['stillInGalleryAfterSelectModeDrag'], isTrue);
+      expect(res['selectModeAriaAfterEsc'], 'false');
+      expect(res['countAfterFirstEsc'], 1);
+      expect(res['stillInGalleryAfterShiftDrag'], isTrue);
+      final multiCardChips = (res['multiCardChips'] as List<Object?>)
+          .cast<String>();
+      expect(multiCardChips, hasLength(2));
+      expect(multiCardChips[0], startsWith('Card A #1 '));
+      expect(multiCardChips[1], 'Card B #2 100x50');
+
+      expect(res['askEnabledWithNote'], isTrue);
+      expect(res['sendMethodOrder'], [
+        'tools/call',
+        'ui/update-model-context',
+        'ui/message',
+      ]);
+      final sendCtxBlocks = (res['sendCtxBlocks'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(sendCtxBlocks, hasLength(2));
+      expect(
+        sendCtxBlocks[0]['text'] as String,
+        allOf([
+          contains('package:app/a.dart::cardA'),
+          contains('package:app/b.dart::cardB'),
+          contains('region {x: 40, y: 20, width: 100, height: 50}'),
+        ]),
+      );
+      expect(sendCtxBlocks[1]['type'], 'resource_link');
+      expect(sendCtxBlocks[1]['uri'], 'widget-preview://selection/latest');
+
+      // CRITICAL: ui/message must contain ONLY the verbatim user note!
+      expect(res['sendMsgParams'], {
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': 'Increase card border radius'},
+        ],
+      });
+
+      final cappedCropDims = (res['cappedCropDims'] as List<Object?>)
+          .cast<int>();
+      expect(cappedCropDims[0], 1024);
+      expect(cappedCropDims[1], lessThanOrEqualTo(1024));
+      expect(res['postSendBarHidden'], isTrue);
+      expect(res['postSendNoteValue'], '');
     });
   });
 }

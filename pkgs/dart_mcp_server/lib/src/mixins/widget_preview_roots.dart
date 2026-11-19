@@ -4,6 +4,11 @@
 
 part of 'widget_preview.dart';
 
+const _globWildcard = '*';
+const _pubspecYamlFileName = 'pubspec.yaml';
+const _resolutionKey = 'resolution';
+const _workspaceKey = 'workspace';
+
 extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
   Future<_RootValidationResult> _validateAndNormalizeRoot(
     Map<String, Object?>? arguments,
@@ -105,29 +110,12 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
       }
       final rawPath = fileSystem.directory(convertedPath).path;
 
-      var withinApprovedRoot = false;
-      for (final knownRoot in currentKnownRoots) {
-        if (!isUnderRoot(knownRoot, root.uri, fileSystem)) continue;
-        final parsedKnownRootUri = Uri.tryParse(knownRoot.uri);
-        if (parsedKnownRootUri == null) continue;
-        final knownRootPath = _tryConvertFileUriToPath(
-          parsedKnownRootUri,
-          isWindowsStyle: isWindowsStyle,
-        );
-        if (knownRootPath == null) continue;
-        try {
-          if (await resolvesWithinPackageRoot(
-            fileSystem.directory(knownRootPath),
-            rawPath,
-            fileSystem,
-          )) {
-            withinApprovedRoot = true;
-            break;
-          }
-        } on FileSystemException {
-          continue;
-        }
-      }
+      final withinApprovedRoot = await _isPathWithinKnownRoots(
+        isWindowsStyle: isWindowsStyle,
+        knownRoots: currentKnownRoots,
+        targetPath: rawPath,
+        targetUri: root.uri,
+      );
       if (!withinApprovedRoot) {
         return _InvalidRootResult(
           CallToolResult(
@@ -143,10 +131,30 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
           )..failureReason = CallToolFailureReason.invalidRootPath,
         );
       }
+      final normalizedPath = _normalizeProjectRoot(rawPath);
+      var resolvedRoot = normalizedPath;
+      var resolvedRootUri = root.uri;
+      final candidateWorkspaceRoot = _resolvePubWorkspaceRoot(normalizedPath);
+      if (candidateWorkspaceRoot != normalizedPath) {
+        final candidateWorkspaceUri = fileSystem
+            .directory(candidateWorkspaceRoot)
+            .uri
+            .toString();
+        if (await _isPathWithinKnownRoots(
+          isWindowsStyle: isWindowsStyle,
+          knownRoots: currentKnownRoots,
+          targetPath: candidateWorkspaceRoot,
+          targetUri: candidateWorkspaceUri,
+        )) {
+          resolvedRoot = candidateWorkspaceRoot;
+          resolvedRootUri = candidateWorkspaceUri;
+        }
+      }
       return _ValidRootResult(
         activeRootCount: currentKnownRoots.length,
-        normalizedRoot: _normalizeProjectRoot(rawPath),
-        rootUri: root.uri,
+        normalizedRoot: resolvedRoot,
+        requestedRoot: normalizedPath,
+        rootUri: resolvedRootUri,
       );
     } on FormatException catch (e) {
       return _InvalidRootResult(
@@ -155,6 +163,96 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
           isError: true,
         )..failureReason = CallToolFailureReason.invalidRootPath,
       );
+    }
+  }
+
+  Future<bool> _isPathWithinKnownRoots({
+    required bool isWindowsStyle,
+    required List<Root> knownRoots,
+    required String targetPath,
+    required String targetUri,
+  }) async {
+    for (final knownRoot in knownRoots) {
+      if (!isUnderRoot(knownRoot, targetUri, fileSystem)) continue;
+      final parsedKnownRootUri = Uri.tryParse(knownRoot.uri);
+      if (parsedKnownRootUri == null) continue;
+      final knownRootPath = _tryConvertFileUriToPath(
+        parsedKnownRootUri,
+        isWindowsStyle: isWindowsStyle,
+      );
+      if (knownRootPath == null) continue;
+      try {
+        if (await resolvesWithinPackageRoot(
+          fileSystem.directory(knownRootPath),
+          targetPath,
+          fileSystem,
+        )) {
+          return true;
+        }
+      } on FileSystemException {
+        continue;
+      }
+    }
+    return false;
+  }
+
+  String _resolvePubWorkspaceRoot(String normalizedDirPath) {
+    try {
+      final memberPubspec = fileSystem
+          .directory(normalizedDirPath)
+          .childFile(_pubspecYamlFileName);
+      if (!memberPubspec.existsSync()) {
+        return normalizedDirPath;
+      }
+      final Object? parsedMember = loadYaml(memberPubspec.readAsStringSync());
+      if (parsedMember is! YamlMap ||
+          parsedMember[_resolutionKey] != _workspaceKey) {
+        return normalizedDirPath;
+      }
+    } on YamlException {
+      return normalizedDirPath;
+    } on FileSystemException {
+      return normalizedDirPath;
+    }
+
+    final isWindowsStyle = fileSystem.path.style == p.Style.windows;
+    var current = normalizedDirPath;
+    while (true) {
+      final parent = fileSystem.path.dirname(current);
+      if (parent == current) {
+        return normalizedDirPath;
+      }
+      current = parent;
+      try {
+        final ancestorPubspec = fileSystem
+            .directory(current)
+            .childFile(_pubspecYamlFileName);
+        if (!ancestorPubspec.existsSync()) continue;
+        final Object? parsedAncestor = loadYaml(
+          ancestorPubspec.readAsStringSync(),
+        );
+        if (parsedAncestor is! YamlMap) continue;
+        final workspace = parsedAncestor[_workspaceKey];
+        if (workspace is! YamlList || workspace.isEmpty) continue;
+
+        final relativeSegments = fileSystem.path.split(
+          fileSystem.path.relative(normalizedDirPath, from: current),
+        );
+        for (final entry in workspace) {
+          if (entry is String &&
+              _matchesWorkspaceEntry(
+                entry,
+                relativeSegments,
+                isWindowsStyle: isWindowsStyle,
+              )) {
+            return _resolvePubWorkspaceRoot(_normalizeProjectRoot(current));
+          }
+        }
+      } on YamlException {
+        continue;
+      } on FileSystemException {
+        continue;
+      }
     }
   }
 
@@ -267,6 +365,33 @@ String? _tryConvertFileUriToPath(Uri uri, {required bool isWindowsStyle}) {
   return uri.toFilePath(windows: isWindowsStyle);
 }
 
+bool _matchesWorkspaceEntry(
+  String entry,
+  List<String> relativeSegments, {
+  required bool isWindowsStyle,
+}) {
+  final normalized = p.posix.normalize(entry.replaceAll(r'\', '/'));
+  if (normalized.isEmpty ||
+      normalized == '.' ||
+      p.posix.isAbsolute(normalized)) {
+    return false;
+  }
+  final patternSegments = p.posix.split(normalized);
+  if (patternSegments.length != relativeSegments.length) {
+    return false;
+  }
+  for (var i = 0; i < patternSegments.length; i++) {
+    final pattern = patternSegments[i];
+    if (pattern == '..') return false;
+    final wildcardPattern = RegExp(
+      '^${pattern.split(_globWildcard).map(RegExp.escape).join('.*')}\$',
+      caseSensitive: !isWindowsStyle,
+    );
+    if (!wildcardPattern.hasMatch(relativeSegments[i])) return false;
+  }
+  return true;
+}
+
 sealed class _RootValidationResult {
   const _RootValidationResult();
 }
@@ -275,11 +400,13 @@ final class _ValidRootResult extends _RootValidationResult {
   const _ValidRootResult({
     required this.activeRootCount,
     required this.normalizedRoot,
+    required this.requestedRoot,
     required this.rootUri,
   });
 
   final int activeRootCount;
   final String normalizedRoot;
+  final String requestedRoot;
   final String rootUri;
 }
 

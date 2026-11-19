@@ -5166,6 +5166,290 @@ function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
       expect(res['postSendBarHidden'], isTrue);
       expect(res['postSendNoteValue'], '');
     });
+
+    test('resolves Pub Workspace member roots to approved enclosing workspace '
+        'root and shares one headless session', () async {
+      const wsPath = '/ws';
+      const pkgAPath = '$wsPath/packages/pkg_a';
+      const pkgBPath = '$wsPath/packages/pkg_b';
+      const nestedSubPkgPath = '$pkgBPath/sub_pkg';
+      fileSystem.file('$wsPath/pubspec.yaml')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+name: my_workspace
+environment:
+  sdk: ^3.12.0
+workspace:
+  - packages/*
+''');
+      fileSystem.file('$pkgAPath/pubspec.yaml')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+name: pkg_a
+resolution: workspace
+''');
+      fileSystem.file('$pkgAPath/lib/a.dart')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('// preview a\n');
+      fileSystem.file('$pkgBPath/pubspec.yaml')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+name: pkg_b
+resolution: workspace
+workspace:
+  - sub_pkg
+''');
+      fileSystem.file('$nestedSubPkgPath/pubspec.yaml')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+name: sub_pkg
+resolution: workspace
+''');
+
+      final wsRoot = testHarness.rootForPath(wsPath);
+      testHarness.mcpClient.addRoot(wsRoot);
+
+      final headlessDtd = await _FakeDtdBroker.start();
+      addTearDown(headlessDtd.close);
+
+      Map<String, Object?>? receivedListParams;
+      headlessDtd.registerPreviewSession(
+        previewService: 'widget-preview-ws',
+        scaffoldService: 'PreviewScaffold-ws',
+        projectRoot: wsPath,
+        onListPreviews: (params) {
+          receivedListParams = params;
+          return {
+            'type': 'PreviewListResponse',
+            'previews': [
+              {
+                'id': 'package:pkg_a/a.dart::aPreview',
+                'name': 'A',
+                'hasError': false,
+              },
+            ],
+          };
+        },
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onCapturePreview: (params) => {
+          'type': 'CapturePreviewResponse',
+          'previewId': params['previewId'],
+          'name': 'B',
+          'renderedWidth': 200.0,
+          'renderedHeight': 100.0,
+          'pixelRatio': 1.0,
+          'imageBase64': _samplePngBase64,
+          'hasErrors': false,
+          'diagnostics': <Map<String, Object?>>[],
+        },
+      );
+
+      final startedWorkingDirs = <String?>[];
+      processManager.onStart(
+        [
+          sdk.flutterExecutablePath,
+          'widget-preview',
+          'start',
+          '--headless',
+          '--machine',
+        ],
+        (workingDirectory) {
+          startedWorkingDirs.add(workingDirectory);
+          final process = _ControllableProcess(pid: 8888);
+          final startedEvent = jsonEncode([
+            {
+              'event': 'widget_preview.started',
+              'params': {
+                'url': 'http://localhost:54321',
+                'dtdUri': headlessDtd.uri.toString(),
+                'previewService': 'widget-preview-ws',
+                'scaffoldService': 'PreviewScaffold-ws',
+                'projectRoot': wsPath,
+              },
+            },
+          ]);
+          process.emitStdout('$startedEvent\n');
+          return process;
+        },
+      );
+
+      final listResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.listWidgetPreviews.name,
+          arguments: {
+            ParameterNames.root: 'file://$pkgAPath',
+            ParameterNames.fileUri: 'lib/a.dart',
+          },
+        ),
+      );
+      expect(listResult.isError, isNot(true));
+      expect(startedWorkingDirs, [wsPath]);
+      expect(receivedListParams, {
+        'fileUri': 'file://$pkgAPath/lib/a.dart',
+        'sync': true,
+      });
+
+      final renderResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: 'file://$pkgBPath',
+            ParameterNames.previewId: 'package:pkg_b/b.dart::bPreview',
+          },
+        ),
+      );
+      expect(renderResult.isError, isFalse);
+      expect(processManager.startedCommands, hasLength(1));
+      expect(renderResult.structuredContent!['root'], wsRoot.uri);
+      expect(
+        renderResult.structuredContent!['sidecarUri'],
+        'sidecar://flutter-widget-preview-live/live/live?root=%2Fws&'
+        'previewId=package%3Apkg_b%2Fb.dart%3A%3AbPreview&brightness=',
+      );
+      expect(
+        renderResult.structuredContent!['legacySidecarUri'],
+        'sidecar://flutter_widget_preview/live?root=%2Fws&'
+        'previewId=package%3Apkg_b%2Fb.dart%3A%3AbPreview&brightness=',
+      );
+
+      final stopResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.stopWidgetPreview.name,
+          arguments: {ParameterNames.root: 'file://$nestedSubPkgPath'},
+        ),
+      );
+      expect(stopResult.isError, isFalse);
+      expect(stopResult.structuredContent, {'stopped': true, 'pid': 8888});
+    });
+
+    test(
+      'attaches to external workspace-root DTD service when only Pub Workspace '
+      'member root is registered',
+      () async {
+        const wsPath = '/ws_confined';
+        const pkgAPath = '$wsPath/packages/pkg_a';
+        const unlistedPath = '$wsPath/packages/unlisted';
+        const malformedPath = '$wsPath/packages/malformed';
+        fileSystem.file('$wsPath/pubspec.yaml')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('''
+name: confined_workspace
+environment:
+  sdk: ^3.12.0
+workspace:
+  - packages/pkg_a
+  - packages/pkg_b
+''');
+        fileSystem.file('$pkgAPath/pubspec.yaml')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('''
+name: pkg_a
+resolution: workspace
+''');
+        fileSystem.file('$unlistedPath/pubspec.yaml')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('''
+name: unlisted
+resolution: workspace
+''');
+        fileSystem.file('$malformedPath/pubspec.yaml')
+          ..createSync(recursive: true)
+          ..writeAsStringSync(':\n\tinvalid_yaml');
+
+        testHarness.mcpClient.removeRoot(projectRoot);
+        final pkgARoot = testHarness.rootForPath(pkgAPath);
+        final unlistedRoot = testHarness.rootForPath(unlistedPath);
+        final malformedRoot = testHarness.rootForPath(malformedPath);
+        testHarness.mcpClient
+          ..addRoot(pkgARoot)
+          ..addRoot(unlistedRoot)
+          ..addRoot(malformedRoot);
+
+        final externalDtd = await _FakeDtdBroker.start();
+        addTearDown(externalDtd.close);
+
+        externalDtd.registerPreviewSession(
+          previewService: 'widget-preview-ext-ws',
+          scaffoldService: 'PreviewScaffold-ext-ws',
+          projectRoot: wsPath,
+          onListPreviews: (_) => {
+            'type': 'PreviewListResponse',
+            'previews': [
+              {
+                'id': 'package:pkg_a/card.dart::cardPreview',
+                'name': 'Workspace Card',
+                'hasError': false,
+              },
+            ],
+          },
+        );
+
+        processManager.onRun(
+          [sdk.dartExecutablePath, 'tooling-daemon', '--list'],
+          (_) => ProcessResult(
+            200,
+            0,
+            jsonEncode([
+              {'wsUri': externalDtd.uri.toString(), 'workspaceRoot': wsPath},
+            ]),
+            '',
+          ),
+        );
+
+        final attachedResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.listWidgetPreviews.name,
+            arguments: {ParameterNames.root: pkgARoot.uri},
+          ),
+        );
+        expect(attachedResult.isError, isNot(true));
+        expect(
+          (attachedResult.content.single as TextContent).text,
+          contains('package:pkg_a/card.dart::cardPreview'),
+        );
+        expect(processManager.startedCommands, isEmpty);
+
+        // Unlisted or malformed members do not match `/ws_confined` on DTD and
+        // stay confined to their own approved directories when spawning.
+        final fallbackWorkingDirs = <String?>[];
+        var nextPid = 9100;
+        processManager.onStart(
+          [
+            sdk.flutterExecutablePath,
+            'widget-preview',
+            'start',
+            '--headless',
+            '--machine',
+          ],
+          (workingDirectory) {
+            fallbackWorkingDirs.add(workingDirectory);
+            final process = _ControllableProcess(pid: nextPid++);
+            unawaited(process.completeExit(1));
+            return process;
+          },
+        );
+
+        final unlistedResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.listWidgetPreviews.name,
+            arguments: {ParameterNames.root: unlistedRoot.uri},
+          ),
+        );
+        expect(unlistedResult.isError, isTrue);
+
+        final malformedResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.listWidgetPreviews.name,
+            arguments: {ParameterNames.root: malformedRoot.uri},
+          ),
+        );
+        expect(malformedResult.isError, isTrue);
+        expect(fallbackWorkingDirs, [unlistedPath, malformedPath]);
+      },
+    );
   });
 }
 

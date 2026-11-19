@@ -24,6 +24,7 @@ import 'package:json_rpc_2/json_rpc_2.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:web_socket/web_socket.dart';
+import 'package:yaml/yaml.dart';
 
 import '../features_configuration.dart';
 import '../utils/analytics.dart';
@@ -488,22 +489,25 @@ base mixin WidgetPreviewSupport
   Future<CallToolResult> _listWidgetPreviews(CallToolRequest request) async {
     final int activeRootCount;
     final String normalizedRoot;
+    final String requestedRoot;
     switch (await _validateAndNormalizeRoot(request.arguments)) {
       case _InvalidRootResult(:final errorResult):
         return errorResult;
       case _ValidRootResult(
         activeRootCount: final rootCount,
         normalizedRoot: final resolvedRoot,
+        requestedRoot: final resolvedRequestedRoot,
       ):
         activeRootCount = rootCount;
         normalizedRoot = resolvedRoot;
+        requestedRoot = resolvedRequestedRoot;
     }
 
     final args = request.arguments ?? const <String, Object?>{};
     final rawFileUri = args[ParameterNames.fileUri] as String?;
     final resolvedFileUri = _normalizeOptionalFileUri(
       rawFileUri,
-      normalizedRoot: normalizedRoot,
+      normalizedRoot: requestedRoot,
     );
     final sync = args[ParameterNames.sync] as bool? ?? true;
 

@@ -466,6 +466,9 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
       return const _DtdNoMatch();
     }
 
+    final workspaceRootKey = _rootCacheKey(
+      _resolvePubWorkspaceRoot(normalizedRoot),
+    );
     String? legacyServiceName;
     for (final service in registered.clientServices) {
       if (!_isWidgetPreviewServiceName(service.name)) continue;
@@ -502,7 +505,10 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
         legacyServiceName ??= service.name;
         continue;
       }
-      if (_rootCacheKey(_normalizeProjectRoot(serviceRoot)) != rootKey) {
+      final normalizedServiceRoot = _normalizeProjectRoot(serviceRoot);
+      if (_rootCacheKey(normalizedServiceRoot) != workspaceRootKey &&
+          _rootCacheKey(_resolvePubWorkspaceRoot(normalizedServiceRoot)) !=
+              workspaceRootKey) {
         continue;
       }
 

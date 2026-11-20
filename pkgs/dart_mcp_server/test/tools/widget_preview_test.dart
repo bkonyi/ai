@@ -5167,6 +5167,236 @@ function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
       expect(res['postSendNoteValue'], '');
     });
 
+    test('viewer.html cancels stale rerender on tool-cancelled, responds to '
+        'resource-teardown, and sanitizes non-http status URLs in headless '
+        'Chrome', () async {
+      final res = await _runViewerChromeTest(client, '''
+  cw.postMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      content: [],
+      structuredContent: {
+        root: 'file:///project',
+        previewId: 'package:app/a.dart::p1',
+        name: 'P1',
+        renderedWidth: 200,
+        renderedHeight: 100,
+        pixelRatio: 1,
+        imageBase64: '$_samplePngBase64',
+        webPreviewUri: 'javascript:alert(1)',
+        hasErrors: false,
+        diagnostics: []
+      }
+    }
+  }, '*');
+  await waitForDom(() => !q('#image-wrap').hidden && q('#preview-img').complete, 'single-img');
+
+  q('#live-btn').click();
+  await waitForDom(() => q('#status-text').textContent.includes('javascript:alert(1)'), 'unsafe-url-status');
+  const hasAnchorForJsUrl = q('#status-text a') !== null;
+
+  q('#sync-btn').click();
+  await waitForDom(() => pendingRenderResolvers.length === 1, 'sync-in-flight');
+  cw.postMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-cancelled',
+    params: {reason: 'user stopped'}
+  }, '*');
+  await waitForDom(() => q('#status-text').textContent === 'Preview cancelled: user stopped', 'cancelled-status');
+  pendingRenderResolvers.shift()();
+  await new Promise((r) => setTimeout(r, 30));
+  const statusAfterStaleResolve = q('#status-text').textContent;
+
+  const teardownPromise = new Promise((resolve) => {
+    const handler = (ev) => {
+      if (ev.data?.id === 9999) {
+        window.removeEventListener('message', handler);
+        resolve(ev.data.result);
+      }
+    };
+    window.addEventListener('message', handler);
+  });
+  cw.postMessage({jsonrpc: '2.0', id: 9999, method: 'ui/resource-teardown', params: {}}, '*');
+  const teardownResult = await teardownPromise;
+
+  payload = {ok: true, hasAnchorForJsUrl, statusAfterStaleResolve, teardownResult};
+''');
+      if (res == null) {
+        markTestSkipped('No headless Chrome binary available on PATH.');
+        return;
+      }
+      expect(res['ok'], isTrue, reason: '$res');
+      expect(res['hasAnchorForJsUrl'], isFalse);
+      expect(res['statusAfterStaleResolve'], 'Preview cancelled: user stopped');
+      expect(res['teardownResult'], <String, Object?>{});
+    });
+
+    test('viewer.html resets imageDecodePending on 0-inline gallery and '
+        'cancels lazy fetch on cached card click in headless Chrome', () async {
+      final res = await _runViewerChromeTest(client, '''
+  // 1. Trigger imageDecodePending = true via single preview, then immediately send 0-inline gallery.
+  cw.postMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      content: [],
+      structuredContent: {
+        root: 'file:///project',
+        previewId: 'package:app/a.dart::p1',
+        name: 'P1',
+        renderedWidth: 120,
+        renderedHeight: 120,
+        pixelRatio: 1,
+        imageBase64: '$_samplePngBase64',
+        hasErrors: false,
+        diagnostics: []
+      }
+    }
+  }, '*');
+  const sizeCountBeforeZeroInline = window.sentMessages.filter((m) => m.method === 'ui/notifications/size-changed').length;
+  cw.postMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      content: [],
+      structuredContent: {
+        root: 'file:///project',
+        previewId: '*',
+        isGallery: true,
+        totalCount: 8,
+        errorCount: 0,
+        previews: Array.from({length: 8}, (_, i) => ({
+          id: 'package:app/deferred.dart::d' + (i + 1),
+          previewId: 'package:app/deferred.dart::d' + (i + 1),
+          name: 'D' + (i + 1),
+          group: 'G',
+          renderedWidth: 100,
+          renderedHeight: 100,
+          imageDeferred: true,
+          hasErrors: false,
+          diagnostics: []
+        }))
+      }
+    }
+  }, '*');
+  await waitForDom(() => !q('#gallery-root').hidden && qa('.gallery-thumb-note').length === 8, 'zero-inline-gallery');
+  await waitForDom(() => window.sentMessages.filter((m) => m.method === 'ui/notifications/size-changed').length > sizeCountBeforeZeroInline, 'zero-inline-size-changed');
+  const sizeCountAfterZeroInline = window.sentMessages.filter((m) => m.method === 'ui/notifications/size-changed').length;
+
+  // 2. Gallery with 1 cached card + 2 deferred cards: clicking cached card cancels remaining lazy fetches.
+  lazyFetchCalls.length = 0;
+  pendingRenderResolvers.length = 0;
+  cw.postMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      content: [],
+      structuredContent: {
+        root: 'file:///project',
+        previewId: '*',
+        isGallery: true,
+        totalCount: 3,
+        errorCount: 0,
+        previews: [
+          {id: 'package:app/cached.dart::c1', previewId: 'package:app/cached.dart::c1', name: 'Cached', group: 'G', renderedWidth: 150, renderedHeight: 150, imageBase64: '$_samplePngBase64', hasErrors: false, diagnostics: []},
+          {id: 'package:app/deferred.dart::d1', previewId: 'package:app/deferred.dart::d1', name: 'D1', group: 'G', renderedWidth: 100, renderedHeight: 100, imageDeferred: true, hasErrors: false, diagnostics: []},
+          {id: 'package:app/deferred.dart::d2', previewId: 'package:app/deferred.dart::d2', name: 'D2', group: 'G', renderedWidth: 100, renderedHeight: 100, imageDeferred: true, hasErrors: false, diagnostics: []}
+        ]
+      }
+    }
+  }, '*');
+  await waitForDom(() => lazyFetchCalls.length === 1, 'first-lazy-fetch');
+  qa('.gallery-card')[0].click();
+  await waitForDom(() => !q('#image-wrap').hidden, 'cached-card-focused');
+  pendingRenderResolvers.shift()();
+  await new Promise((r) => setTimeout(r, 40));
+
+  payload = {
+    ok: true,
+    sizeCountBeforeZeroInline,
+    sizeCountAfterZeroInline,
+    lazyCallsAfterCachedClick: [...lazyFetchCalls]
+  };
+''');
+      if (res == null) {
+        markTestSkipped('No headless Chrome binary available on PATH.');
+        return;
+      }
+      expect(res['ok'], isTrue, reason: '$res');
+      expect(
+        res['sizeCountAfterZeroInline'] as int,
+        greaterThan(res['sizeCountBeforeZeroInline'] as int),
+      );
+      expect(res['lazyCallsAfterCachedClick'], [
+        'package:app/deferred.dart::d1',
+      ]);
+    });
+
+    test('viewer.html enforces 32-selection cap, surfaces save failures, and '
+        'uses previewImg width for stepZoom in headless Chrome', () async {
+      final res = await _runViewerChromeTest(client, '''
+  // 1. Narrow 20x20 preview: stepZoom(-1) uses previewImg width (20px -> 1.0 -> 75%), not imageWrap (22px -> 1.1 -> 100%).
+  cw.postMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      content: [],
+      structuredContent: {
+        root: 'file:///project',
+        previewId: 'package:app/a.dart::p1',
+        name: 'P1',
+        renderedWidth: 20,
+        renderedHeight: 20,
+        pixelRatio: 1,
+        imageBase64: '$_samplePngBase64',
+        hasErrors: false,
+        diagnostics: []
+      }
+    }
+  }, '*');
+  await waitForDom(() => !q('#image-wrap').hidden && q('#preview-img').complete && q('#preview-img').getBoundingClientRect().width > 0, 'narrow-img');
+  q('#zoom-out-btn').click();
+  const zoomOutFromNarrow = q('#zoom-reset-btn').textContent;
+
+  // 2. 32-selection cap and Attach save-failure surfacing.
+  const stageCanvas = q('#stage-canvas');
+  const rect = q('#preview-img').getBoundingClientRect();
+  for (let i = 0; i < 33; i++) {
+    stageCanvas.dispatchEvent(new cw.MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      clientX: rect.left + 1 + (i % 18),
+      clientY: rect.top + 1 + Math.floor(i / 18),
+    }));
+  }
+  const chipCountAtCap = qa('#pin-chips .pin-chip').length;
+  const capStatus = q('#status-text').textContent;
+
+  failSaveSelection = true;
+  q('#attach-btn').click();
+  await waitForDom(() => q('#status-text').textContent.includes('failed to save selection resource'), 'attach-save-fail-status');
+  const attachFailStatus = q('#status-text').textContent;
+
+  payload = {ok: true, zoomOutFromNarrow, chipCountAtCap, capStatus, attachFailStatus};
+''');
+      if (res == null) {
+        markTestSkipped('No headless Chrome binary available on PATH.');
+        return;
+      }
+      expect(res['ok'], isTrue, reason: '$res');
+      expect(res['zoomOutFromNarrow'], '75%');
+      expect(res['chipCountAtCap'], 32);
+      expect(
+        res['capStatus'],
+        'Selection limit (32) reached. Remove or clear selections to add more.',
+      );
+      expect(
+        res['attachFailStatus'],
+        'Attached #1..#32 text only (failed to save selection resource).',
+      );
+    });
+
     test('resolves Pub Workspace member roots to approved enclosing workspace '
         'root and shares one headless session', () async {
       const wsPath = '/ws';
@@ -5451,100 +5681,106 @@ resolution: workspace
       },
     );
 
-    test('save_widget_preview_selection rejects > 32 selections and > 16MB '
-        'total crop bytes', () async {
-      final tooManyResult = await client.callTool(
-        CallToolRequest(
-          name: ToolNames.saveWidgetPreviewSelection.name,
-          arguments: {
-            ParameterNames.selections: [
-              for (var i = 0; i < 33; i++)
-                {
-                  'kind': 'point',
-                  'previewId': 'package:app/a.dart::p1',
-                  'x': i,
-                  'y': i,
-                },
-            ],
+    test(
+      'save_widget_preview_selection rejects > 32 selections and > 16MB total '
+      'crop bytes',
+      () async {
+        final tooManyResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.saveWidgetPreviewSelection.name,
+            arguments: {
+              ParameterNames.selections: [
+                for (var i = 0; i < 33; i++)
+                  {
+                    'kind': 'point',
+                    'previewId': 'package:app/a.dart::p1',
+                    'x': i,
+                    'y': i,
+                  },
+              ],
+            },
+          ),
+        );
+        expect(tooManyResult.isError, isTrue);
+        expect(
+          (tooManyResult.content.single as TextContent).text,
+          contains('exceeds maximum of 32'),
+        );
+
+        final largePngBytes = Uint8List(4 * 1024 * 1024)
+          ..setRange(0, 8, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        final largePngBase64 = base64Encode(largePngBytes);
+        final tooHeavyResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.saveWidgetPreviewSelection.name,
+            arguments: {
+              ParameterNames.selections: [
+                for (var i = 0; i < 5; i++)
+                  {
+                    'kind': 'region',
+                    'previewId': 'package:app/a.dart::p1',
+                    'x': 0,
+                    'y': 0,
+                    'width': 10,
+                    'height': 10,
+                    'croppedImageBase64': largePngBase64,
+                  },
+              ],
+            },
+          ),
+        );
+        expect(tooHeavyResult.isError, isTrue);
+        expect(
+          (tooHeavyResult.content.single as TextContent).text,
+          contains('Total cropped PNG payload exceeds'),
+        );
+      },
+    );
+
+    test(
+      'stop_widget_preview cancels startup while processManager.start is still '
+      'awaiting',
+      () async {
+        final startCompleter = Completer<_ControllableProcess>();
+        final startInvoked = Completer<void>();
+        processManager.onStart(
+          [
+            sdk.flutterExecutablePath,
+            'widget-preview',
+            'start',
+            '--headless',
+            '--machine',
+          ],
+          (_) {
+            if (!startInvoked.isCompleted) startInvoked.complete();
+            return startCompleter.future;
           },
-        ),
-      );
-      expect(tooManyResult.isError, isTrue);
-      expect(
-        (tooManyResult.content.single as TextContent).text,
-        contains('exceeds maximum of 32'),
-      );
+        );
 
-      final largePngBytes = Uint8List(4 * 1024 * 1024)
-        ..setRange(0, 8, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-      final largePngBase64 = base64Encode(largePngBytes);
-      final tooHeavyResult = await client.callTool(
-        CallToolRequest(
-          name: ToolNames.saveWidgetPreviewSelection.name,
-          arguments: {
-            ParameterNames.selections: [
-              for (var i = 0; i < 5; i++)
-                {
-                  'kind': 'region',
-                  'previewId': 'package:app/a.dart::p1',
-                  'x': 0,
-                  'y': 0,
-                  'width': 10,
-                  'height': 10,
-                  'croppedImageBase64': largePngBase64,
-                },
-            ],
-          },
-        ),
-      );
-      expect(tooHeavyResult.isError, isTrue);
-      expect(
-        (tooHeavyResult.content.single as TextContent).text,
-        contains('Total cropped PNG payload exceeds'),
-      );
-    });
+        final listFuture = client.callTool(
+          CallToolRequest(
+            name: ToolNames.listWidgetPreviews.name,
+            arguments: {ParameterNames.root: projectRoot.uri},
+          ),
+        );
+        await startInvoked.future;
 
-    test('stop_widget_preview cancels startup while processManager.start is '
-        'still awaiting', () async {
-      final startCompleter = Completer<_ControllableProcess>();
-      final startInvoked = Completer<void>();
-      processManager.onStart(
-        [
-          sdk.flutterExecutablePath,
-          'widget-preview',
-          'start',
-          '--headless',
-          '--machine',
-        ],
-        (_) {
-          if (!startInvoked.isCompleted) startInvoked.complete();
-          return startCompleter.future;
-        },
-      );
+        final stopResult = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.stopWidgetPreview.name,
+            arguments: {ParameterNames.root: projectRoot.uri},
+          ),
+        );
+        expect(stopResult.isError, isFalse);
+        expect(stopResult.structuredContent, {'stopped': true});
 
-      final listFuture = client.callTool(
-        CallToolRequest(
-          name: ToolNames.listWidgetPreviews.name,
-          arguments: {ParameterNames.root: projectRoot.uri},
-        ),
-      );
-      await startInvoked.future;
-
-      final stopResult = await client.callTool(
-        CallToolRequest(
-          name: ToolNames.stopWidgetPreview.name,
-          arguments: {ParameterNames.root: projectRoot.uri},
-        ),
-      );
-      expect(stopResult.isError, isFalse);
-      expect(stopResult.structuredContent, {'stopped': true});
-
-      final process = _ControllableProcess(pid: 7777);
-      startCompleter.complete(process);
-      final listResult = await listFuture;
-      expect(listResult.isError, isTrue);
-      expect(processManager.killedPids, contains(7777));
-    });
+        final process = _ControllableProcess(pid: 7777);
+        startCompleter.complete(process);
+        final listResult = await listFuture;
+        expect(listResult.isError, isTrue);
+        expect(processManager.killedPids, contains(7777));
+      },
+    );
 
     test('render_widget_preview gallery aborts gallery capture when scaffold '
         'disappears mid-capture', () async {
@@ -6190,5 +6426,168 @@ final class _ControllableProcess implements Process {
       unawaited(completeExit(-9));
     }
     return true;
+  }
+}
+
+Future<Map<String, Object?>?> _runViewerChromeTest(
+  ServerConnection client,
+  String testScript,
+) async {
+  const localPm = LocalProcessManager();
+  final chromeBin = const [
+    'google-chrome',
+    'chromium',
+    'chromium-browser',
+  ].firstWhereOrNull(localPm.canRun);
+  if (chromeBin == null) return null;
+
+  final resource = await client.readResource(
+    ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
+  );
+  final viewerHtml = (resource.contents.single as TextResourceContents).text;
+  final escapedSrcdoc = const HtmlEscape(
+    HtmlEscapeMode.attribute,
+  ).convert(viewerHtml);
+
+  final harnessHtml =
+      '''
+<!DOCTYPE html>
+<html>
+<body style="margin:0">
+<iframe id="f" srcdoc="$escapedSrcdoc" style="width:760px;height:680px;border:0"></iframe>
+<pre id="chrome-test-result"></pre>
+<script>
+window.sentMessages = [];
+let pendingRenderResolvers = [];
+let lazyFetchCalls = [];
+let failSaveSelection = false;
+window.addEventListener('message', (ev) => {
+  const msg = ev.data;
+  if (!msg || msg.jsonrpc !== '2.0') return;
+  window.sentMessages.push(msg);
+  if (msg.method === 'ui/initialize') {
+    ev.source.postMessage({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: '2026-01-26',
+        hostCapabilities: {serverTools: true, updateModelContext: true, message: true},
+        hostContext: {theme: 'light'}
+      }
+    }, '*');
+  } else if (msg.method === 'tools/call') {
+    const toolName = msg.params?.name;
+    if (toolName === 'list_widget_previews') {
+      ev.source.postMessage({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {structuredContent: {previews: []}}
+      }, '*');
+    } else if (toolName === 'save_widget_preview_selection') {
+      ev.source.postMessage({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: failSaveSelection
+          ? {isError: true, content: [{type: 'text', text: 'Save rejected'}]}
+          : {content: [{type: 'text', text: '{}'}], structuredContent: {count: (msg.params?.arguments?.selections || []).length}}
+      }, '*');
+    } else if (toolName === 'render_widget_preview') {
+      const pid = msg.params?.arguments?.previewId;
+      const isDeferred = pid === 'package:app/deferred.dart::d1' || pid === 'package:app/deferred.dart::d2';
+      if (isDeferred) lazyFetchCalls.push(pid);
+      pendingRenderResolvers.push(() => {
+        ev.source.postMessage({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            content: [],
+            structuredContent: {
+              root: 'file:///project',
+              previewId: pid,
+              renderedWidth: isDeferred ? 100 : 200,
+              renderedHeight: 100,
+              pixelRatio: 1,
+              imageBase64: '$_samplePngBase64',
+              hasErrors: false,
+              diagnostics: []
+            }
+          }
+        }, '*');
+      });
+    }
+  } else if (msg.method === 'ui/update-model-context') {
+    ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
+  } else if (msg.method === 'com.google.antigravity/toggle-aux-pane' || msg.method === 'ui/open-link') {
+    ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {isError: true}}, '*');
+  }
+});
+
+(async () => {
+  const out = document.getElementById('chrome-test-result');
+  let payload;
+  try {
+    const iframe = document.getElementById('f');
+    const waitForDom = async (pred, label) => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (pred()) return;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error('Timed out waiting for ' + label);
+    };
+    await waitForDom(() => window.sentMessages.some((m) => m.method === 'ui/notifications/initialized'), 'init');
+    const cw = iframe.contentWindow;
+    // Avoid headless Chrome --virtual-time-budget rAF starvation during polling.
+    cw.requestAnimationFrame = (fn) => cw.setTimeout(fn, 0);
+    const doc = iframe.contentDocument;
+    const q = (sel) => doc.querySelector(sel);
+    const qa = (sel) => Array.from(doc.querySelectorAll(sel));
+$testScript
+  } catch (err) {
+    payload = {ok: false, error: String(err && err.stack || err)};
+  }
+  out.textContent = JSON.stringify(payload);
+})();
+</script>
+</body>
+</html>
+''';
+
+  final tempDir = await Directory.systemTemp.createTemp('wp_chrome_');
+  try {
+    final harnessFile = File('${tempDir.path}/harness.html')
+      ..writeAsStringSync(harnessHtml);
+    final userDataDir = Directory('${tempDir.path}/profile')..createSync();
+    final procResult = await Process.run(chromeBin, [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--no-proxy-server',
+      '--user-data-dir=${userDataDir.path}',
+      '--virtual-time-budget=30000',
+      '--dump-dom',
+      harnessFile.uri.toString(),
+    ]).timeout(const Duration(seconds: 30));
+
+    expect(procResult.exitCode, 0, reason: '${procResult.stderr}');
+    final match = RegExp(
+      r'<pre id="chrome-test-result">([^<]+)</pre>',
+    ).firstMatch(procResult.stdout as String);
+    expect(match, isNotNull, reason: 'Missing chrome-test-result in DOM');
+    final rawJson = match!
+        .group(1)!
+        .replaceAll('&quot;', '"')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>');
+    return (jsonDecode(rawJson) as Map<Object?, Object?>)
+        .cast<String, Object?>();
+  } finally {
+    try {
+      await tempDir.delete(recursive: true);
+    } on FileSystemException {
+      // Ignore cleanup errors.
+    }
   }
 }

@@ -384,6 +384,7 @@ const widgetPreviewViewerScriptTail = r'''
       rerenderPreview({sync: false});
       return;
     }
+    state.galleryLazyEpoch++;
     if (state.gallerySnapshot && state.gallerySnapshot.overrideKey === currentOverrideKey()) {
       const cached = state.gallerySnapshot.items.find((it) => (it.previewId || it.id) === nextPreviewId);
       const canUseCached = cached && !cached.imageDeferred && !cached.captureSkipped &&
@@ -393,7 +394,6 @@ const widgetPreviewViewerScriptTail = r'''
         return;
       }
     }
-    state.galleryLazyEpoch++;
     state.previewId = nextPreviewId;
     const matched = state.previews.find((p) => p && p.id === nextPreviewId);
     state.previewName = matched && typeof matched.name === 'string' ? matched.name : null;
@@ -559,7 +559,7 @@ const widgetPreviewViewerScriptTail = r'''
     } else {
       const wrapRect = imageWrap.getBoundingClientRect();
       const rect = previewImg.getBoundingClientRect();
-      const boxWidth = wrapRect.width > 0 ? wrapRect.width : rect.width;
+      const boxWidth = rect.width > 0 ? rect.width : wrapRect.width;
       if (boxWidth > 0 && typeof state.renderedWidth === 'number' && state.renderedWidth > 0) {
         base = boxWidth / state.renderedWidth;
       } else if (typeof state.renderedHeight === 'number' && state.renderedHeight > 0) {
@@ -696,7 +696,11 @@ const widgetPreviewViewerScriptTail = r'''
       await sendRequest('ui/update-model-context', {content: contextBlocks});
       state.contextAttached = true;
       const rangeLabel = selectionsSnapshot.length === 1 ? '#1' : '#1..#' + selectionsSnapshot.length;
-      setStatus('Attached ' + rangeLabel + ' to chat');
+      if (state.hostCapabilities?.serverTools && !savedOk) {
+        setStatus('Attached ' + rangeLabel + ' text only (failed to save selection resource).', true);
+      } else {
+        setStatus('Attached ' + rangeLabel + ' to chat');
+      }
     } catch (err) {
       setStatus('Failed to attach context: ' + (err?.message || String(err)), true);
     } finally {
@@ -875,6 +879,7 @@ const widgetPreviewViewerScriptTail = r'''
         break;
       case 'ui/notifications/tool-cancelled':
         clearInitialResultTimer();
+        state.renderSeq++;
         state.galleryLazyEpoch++;
         state.sizeReportingReady = true;
         state.rendering = false;

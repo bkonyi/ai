@@ -177,6 +177,10 @@ const _widgetPreviewViewerBodyAndCoreScript =
   function setStatusWithUrl(prefix, url, isError = false) {
     statusText.textContent = '';
     statusText.classList.toggle('error', Boolean(isError));
+    if (typeof url !== 'string' || !/^https?:/i.test(url)) {
+      statusText.textContent = (prefix || '') + (url || '');
+      return;
+    }
     statusText.appendChild(document.createTextNode(prefix));
     const link = document.createElement('a');
     link.className = 'status-link';
@@ -606,6 +610,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
 
   async function renderGalleryDom(snapshot) {
     state.renderedGallerySnapshotId = snapshot.id;
+    state.imageDecodePending = false;
     const seq = ++state.imageDecodeSeq, lazyEpoch = ++state.galleryLazyEpoch;
     galleryRoot.textContent = '';
 

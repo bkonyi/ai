@@ -5,7 +5,7 @@
 /// Multi-region selection, gallery selection mode, offscreen `<canvas>` PNG
 /// cropping, and zero-machine-prose chat delivery for `viewer.html`.
 const widgetPreviewViewerSelectionScript = r'''
-  const DRAG_REGION_THRESHOLD_PX = 4, MAX_CROP_DIM_PX = 1024;
+  const DRAG_REGION_THRESHOLD_PX = 4, MAX_CROP_DIM_PX = 1024, MAX_SELECTIONS = 32;
   const SELECTION_RESOURCE_URI = 'widget-preview://selection/latest';
   const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 
@@ -63,6 +63,10 @@ const widgetPreviewViewerSelectionScript = r'''
   }
 
   function appendSelectionFromGesture(spec, startClientX, startClientY, endClientX, endClientY, forcePoint) {
+    if (state.selections.length >= MAX_SELECTIONS) {
+      setStatus('Selection limit (' + MAX_SELECTIONS + ') reached. Remove or clear selections to add more.', true);
+      return;
+    }
     const rect = spec.imgEl.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0 || !spec.previewId) return;
     const {previewWidth, previewHeight} = resolveLogicalPreviewSize(
@@ -274,6 +278,7 @@ const widgetPreviewViewerSelectionScript = r'''
 
   function cancelActiveDrag() {
     if (!activeDrag) return false;
+    try { activeDrag.captureTarget?.releasePointerCapture(activeDrag.pointerId); } catch (_) {}
     activeDrag.marqueeEl.hidden = true;
     activeDrag = null;
     return true;
@@ -314,8 +319,11 @@ const widgetPreviewViewerSelectionScript = r'''
     if (rect.width <= 0 || rect.height <= 0) return;
     event.preventDefault();
     if (spec.mode === 'gallery') event.stopPropagation();
+    const captureTarget = isPointerEvent ? event.currentTarget : null;
+    try { captureTarget?.setPointerCapture(event.pointerId); } catch (_) {}
     activeDrag = {
       ...spec,
+      captureTarget,
       pointerType: isPointerEvent ? 'pointer' : 'mouse',
       pointerId: isPointerEvent ? event.pointerId : null,
       startX: event.clientX,
@@ -343,6 +351,7 @@ const widgetPreviewViewerSelectionScript = r'''
     if (isPointerEvent && activeDrag.pointerId !== null && event.pointerId !== activeDrag.pointerId) return;
     const drag = activeDrag;
     activeDrag = null;
+    try { drag.captureTarget?.releasePointerCapture(drag.pointerId); } catch (_) {}
     drag.marqueeEl.hidden = true;
     const endX = typeof event.clientX === 'number' ? event.clientX : drag.currentX;
     const endY = typeof event.clientY === 'number' ? event.clientY : drag.currentY;

@@ -12,6 +12,7 @@ import 'package:dart_mcp/client.dart';
 import 'package:dart_mcp_server/src/features_configuration.dart';
 import 'package:dart_mcp_server/src/mixins/dtd.dart';
 import 'package:dart_mcp_server/src/mixins/widget_preview.dart';
+import 'package:dart_mcp_server/src/mixins/widget_preview_viewer_html.dart';
 import 'package:dart_mcp_server/src/server.dart';
 import 'package:dart_mcp_server/src/utils/names.dart';
 import 'package:dart_mcp_server/src/utils/sdk.dart';
@@ -461,14 +462,6 @@ Found 2 Dart Tooling Daemon instance(s):
               'http://localhost:54321/live#embed=1&previewId=package%3Amy_app%2F'
               'card.dart%3A%3AcardPreview&brightness=dark&width=400&height=250&'
               'textScale=1.25',
-          'sidecarUri':
-              'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
-              'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
-              'brightness=dark',
-          'legacySidecarUri':
-              'sidecar://flutter_widget_preview/live?root=%2Fproject&'
-              'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
-              'brightness=dark',
         });
 
         // Stop the warm headless session explicitly.
@@ -583,14 +576,6 @@ Found 2 Dart Tooling Daemon instance(s):
         'livePreviewUrl':
             'http://localhost:54321/live#embed=1&previewId=package%3Amy_app%2F'
             'card.dart%3A%3AoverflowPreview',
-        'sidecarUri':
-            'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
-            'previewId=package%3Amy_app%2Fcard.dart%3A%3AoverflowPreview&'
-            'brightness=',
-        'legacySidecarUri':
-            'sidecar://flutter_widget_preview/live?root=%2Fproject&'
-            'previewId=package%3Amy_app%2Fcard.dart%3A%3AoverflowPreview&'
-            'brightness=',
       });
     });
 
@@ -667,14 +652,6 @@ Found 2 Dart Tooling Daemon instance(s):
         'livePreviewUrl':
             'http://localhost:54321/live#embed=1&previewId=package%3Amy_app%2F'
             'card.dart%3A%3AcardPreview',
-        'sidecarUri':
-            'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
-            'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
-            'brightness=',
-        'legacySidecarUri':
-            'sidecar://flutter_widget_preview/live?root=%2Fproject&'
-            'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
-            'brightness=',
       });
       expect(captureCount, 1);
 
@@ -712,14 +689,6 @@ Found 2 Dart Tooling Daemon instance(s):
         'livePreviewUrl':
             'http://localhost:54321/live#embed=1&previewId=package%3Amy_app%2F'
             'card.dart%3A%3AcardPreview',
-        'sidecarUri':
-            'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
-            'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
-            'brightness=',
-        'legacySidecarUri':
-            'sidecar://flutter_widget_preview/live?root=%2Fproject&'
-            'previewId=package%3Amy_app%2Fcard.dart%3A%3AcardPreview&'
-            'brightness=',
       });
     });
 
@@ -2360,10 +2329,10 @@ Found 2 Dart Tooling Daemon instance(s):
           contains('ui/resource-teardown'),
           contains('ui/update-model-context'),
           contains('ui/message'),
-          contains('com.google.antigravity/toggle-aux-pane'),
-          contains('flutter-widget-preview-live/live/live'),
-          contains('flutter_widget_preview/live'),
-          contains('flutter_widget_preview/'),
+          contains('ui/open-link'),
+          contains('LIVE_PANE_RPC'),
+          contains('buildLivePaneUri'),
+          contains('openLivePreview'),
           contains('list_widget_previews'),
           contains('render_widget_preview'),
           contains('sync: false'),
@@ -2478,10 +2447,6 @@ Found 2 Dart Tooling Daemon instance(s):
         final roundTripRoot =
             initialResult.structuredContent![ParameterNames.root] as String;
         expect(roundTripRoot, symlinkRoot.uri);
-        expect(
-          initialResult.structuredContent!['sidecarUri'],
-          contains('root=${Uri.encodeQueryComponent(realPath)}'),
-        );
 
         final listResult = await client.callTool(
           CallToolRequest(
@@ -2723,16 +2688,6 @@ Found 2 Dart Tooling Daemon instance(s):
           expect(sc['textScaleFactor'], 1.3);
           expect(sc['hasErrors'], isFalse);
           expect(sc['webPreviewUri'], 'http://localhost:54321');
-          expect(
-            sc['sidecarUri'],
-            'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
-            'previewId=*&brightness=dark',
-          );
-          expect(
-            sc['legacySidecarUri'],
-            'sidecar://flutter_widget_preview/live?root=%2Fproject&'
-            'previewId=*&brightness=dark',
-          );
           final galleryPreviews = sc['previews'] as List<Object?>;
           expect(galleryPreviews, hasLength(2));
           final firstItem = galleryPreviews.first as Map<String, Object?>;
@@ -2780,11 +2735,6 @@ Found 2 Dart Tooling Daemon instance(s):
         expect(
           compileErrResult.structuredContent!['compileError'],
           contains('Unexpected token'),
-        );
-        expect(
-          compileErrResult.structuredContent!['sidecarUri'],
-          'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&'
-          'previewId=*&brightness=light',
         );
       },
     );
@@ -3702,22 +3652,52 @@ Found 2 Dart Tooling Daemon instance(s):
       );
     });
 
-    test('viewer.html includes SEP-1865 ui/open-link fallback alongside '
-        'com.google.antigravity/toggle-aux-pane', () async {
-      final resource = await client.readResource(
-        ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
-      );
-      final html = (resource.contents.single as TextResourceContents).text;
-      expect(html, contains('com.google.antigravity/toggle-aux-pane'));
-      expect(html, contains("sendRequest('ui/open-link'"));
-      expect(html, contains('livePreviewUrl'));
-      expect(html, contains('const url = new URL(base);'));
-      expect(html, contains("url.search = '';"));
-      expect(html, contains("'/live'"));
-      expect(html, contains("'embed=1'"));
-      expect(html, contains("'textScale='"));
-      expect(html, isNot(contains("new URL('/live'")));
-    });
+    test(
+      'viewer.html embeds optional DART_MCP_LIVE_PREVIEW_PANE and falls back '
+      'to SEP-1865 ui/open-link',
+      () async {
+        final resource = await client.readResource(
+          ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
+        );
+        final stockHtml =
+            (resource.contents.single as TextResourceContents).text;
+        expect(stockHtml, contains('const LIVE_PANE_RPC = null;'));
+        expect(stockHtml, contains("sendRequest('ui/open-link'"));
+        expect(stockHtml, contains('livePreviewUrl'));
+        expect(stockHtml, contains('const url = new URL(base);'));
+        expect(stockHtml, contains("url.search = '';"));
+        expect(stockHtml, contains("'/live'"));
+        expect(stockHtml, contains("'embed=1'"));
+        expect(stockHtml, contains("'textScale='"));
+        expect(stockHtml, isNot(contains("new URL('/live'")));
+
+        final configuredHtml = buildWidgetPreviewViewerHtml(
+          livePreviewPaneRpc: const {
+            'uri': 'pane://preview-host/live',
+            'method': 'custom.host/open-pane',
+            'params': {'paneType': 'docked'},
+          },
+        );
+        expect(
+          configuredHtml,
+          contains(
+            'const LIVE_PANE_RPC = {"uri":"pane://preview-host/live",'
+            '"method":"custom.host/open-pane","params":{"paneType":"docked"}};',
+          ),
+        );
+
+        expect(parseLivePreviewPaneEnv(null), isNull);
+        expect(parseLivePreviewPaneEnv('   '), isNull);
+        expect(
+          () => parseLivePreviewPaneEnv('{not-json'),
+          throwsFormatException,
+        );
+        expect(
+          () => parseLivePreviewPaneEnv('{"uri":"x"}'),
+          throwsFormatException,
+        );
+      },
+    );
 
     test(
       'viewer.html supports single-preview and gallery zoom controls, '
@@ -3784,14 +3764,14 @@ Found 2 Dart Tooling Daemon instance(s):
                 .length;
         expect(zoomForwardMatches, 2);
 
-        final sidecarIdx = html.indexOf('function buildSidecarUri(');
+        final livePaneIdx = html.indexOf('function buildLivePaneUri(');
         final liveUrlIdx = html.indexOf('function computeLivePreviewUrl(');
         final extractIdx = html.indexOf('function extractTextBlocks(');
-        expect(sidecarIdx, greaterThanOrEqualTo(0));
-        expect(liveUrlIdx, greaterThan(sidecarIdx));
+        expect(livePaneIdx, greaterThanOrEqualTo(0));
+        expect(liveUrlIdx, greaterThan(livePaneIdx));
         expect(extractIdx, greaterThan(liveUrlIdx));
         expect(
-          html.substring(sidecarIdx, liveUrlIdx),
+          html.substring(livePaneIdx, liveUrlIdx),
           contains("'zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom))"),
         );
         expect(
@@ -3819,11 +3799,13 @@ Found 2 Dart Tooling Daemon instance(s):
           return;
         }
 
-        final resource = await client.readResource(
-          ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
+        final viewerHtml = buildWidgetPreviewViewerHtml(
+          livePreviewPaneRpc: const {
+            'uri': 'pane://preview-host/live',
+            'method': 'custom.host/open-pane',
+            'params': {'paneType': 'docked'},
+          },
         );
-        final viewerHtml =
-            (resource.contents.single as TextResourceContents).text;
         final escapedSrcdoc = const HtmlEscape(
           HtmlEscapeMode.attribute,
         ).convert(viewerHtml);
@@ -3837,7 +3819,7 @@ Found 2 Dart Tooling Daemon instance(s):
 <pre id="zoom-e2e-result"></pre>
 <script>
 window.sentMessages = [];
-let forceSidecarError = false;
+let forcePaneError = false;
 window.addEventListener('message', (ev) => {
   const msg = ev.data;
   if (!msg || msg.jsonrpc !== '2.0') return;
@@ -3852,11 +3834,11 @@ window.addEventListener('message', (ev) => {
         hostContext: {theme: 'dark'}
       }
     }, '*');
-  } else if (msg.method === 'com.google.antigravity/toggle-aux-pane') {
+  } else if (msg.method === 'custom.host/open-pane') {
     ev.source.postMessage({
       jsonrpc: '2.0',
       id: msg.id,
-      result: forceSidecarError ? {isError: true} : {}
+      result: forcePaneError ? {isError: true} : {}
     }, '*');
   } else if (msg.method === 'ui/open-link') {
     ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
@@ -3898,8 +3880,7 @@ window.addEventListener('message', (ev) => {
           hasErrors: false,
           diagnostics: [],
           webPreviewUri: 'http://localhost:54321',
-          livePreviewUrl: 'http://localhost:54321/live#embed=1&previewId=package%3Aapp%2Fa.dart%3A%3AmobileCard&brightness=dark&dtdProxy=keepMe',
-          sidecarUri: 'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&previewId=package%3Aapp%2Fa.dart%3A%3AmobileCard&brightness=dark'
+          livePreviewUrl: 'http://localhost:54321/live#embed=1&previewId=package%3Aapp%2Fa.dart%3A%3AmobileCard&brightness=dark&dtdProxy=keepMe'
         }
       }
     }, '*');
@@ -3907,16 +3888,16 @@ window.addEventListener('message', (ev) => {
 
     async function captureLiveUrls() {
       const beforeIdx = window.sentMessages.length;
-      forceSidecarError = true;
+      forcePaneError = true;
       q('#live-btn').click();
       for (let i = 0; i < 20; i++) {
         if (window.sentMessages.filter((_, idx) => idx >= beforeIdx).some((m) => m.method === 'ui/open-link')) break;
         await new Promise((r) => setTimeout(r, 5));
       }
       const recent = window.sentMessages.filter((_, idx) => idx >= beforeIdx);
-      const sidecar = recent.find((m) => m.method === 'com.google.antigravity/toggle-aux-pane')?.params?.uri;
+      const paneUri = recent.find((m) => m.method === 'custom.host/open-pane')?.params?.uri;
       const liveUrl = recent.find((m) => m.method === 'ui/open-link')?.params?.url;
-      return {sidecar, liveUrl};
+      return {paneUri, liveUrl};
     }
 
     const fitReadout = q('#zoom-reset-btn').textContent;
@@ -4075,19 +4056,19 @@ window.addEventListener('message', (ev) => {
         expect(res['fitReadout'], 'Fit');
 
         final urlsAtFit = (res['urlsAtFit'] as Map).cast<String, Object?>();
-        expect(urlsAtFit['sidecar'] as String, isNot(contains('zoom=')));
+        expect(urlsAtFit['paneUri'] as String, isNot(contains('zoom=')));
         expect(urlsAtFit['liveUrl'] as String, isNot(contains('zoom=')));
         expect(urlsAtFit['liveUrl'] as String, contains('dtdProxy=keepMe'));
 
         expect(res['readout100'], '100%');
         expect(res['active100'], isTrue);
         final urlsAt100 = (res['urlsAt100'] as Map).cast<String, Object?>();
-        expect(urlsAt100['sidecar'] as String, isNot(contains('zoom=')));
+        expect(urlsAt100['paneUri'] as String, isNot(contains('zoom=')));
         expect(urlsAt100['liveUrl'] as String, isNot(contains('zoom=')));
 
         expect(res['readout125'], '125%');
         final urlsAt125 = (res['urlsAt125'] as Map).cast<String, Object?>();
-        expect(urlsAt125['sidecar'] as String, contains('&zoom=1.25'));
+        expect(urlsAt125['paneUri'] as String, contains('&zoom=1.25'));
         expect(urlsAt125['liveUrl'] as String, contains('&zoom=1.25'));
         expect(urlsAt125['liveUrl'] as String, contains('dtdProxy=keepMe'));
 
@@ -4108,7 +4089,7 @@ window.addEventListener('message', (ev) => {
         expect(res['gallery100'], ['100%', false, 'min(100%, 210px)']);
         final galleryUrlsAt100 = (res['galleryUrlsAt100'] as Map)
             .cast<String, Object?>();
-        expect(galleryUrlsAt100['sidecar'] as String, isNot(contains('zoom=')));
+        expect(galleryUrlsAt100['paneUri'] as String, isNot(contains('zoom=')));
         expect(galleryUrlsAt100['liveUrl'] as String, isNot(contains('zoom=')));
 
         expect(res['gallery125'], [
@@ -4610,11 +4591,13 @@ window.addEventListener('message', (ev) => {
         return;
       }
 
-      final resource = await client.readResource(
-        ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
+      final viewerHtml = buildWidgetPreviewViewerHtml(
+        livePreviewPaneRpc: const {
+          'uri': 'pane://preview-host/live',
+          'method': 'custom.host/open-pane',
+          'params': {'paneType': 'docked'},
+        },
       );
-      final viewerHtml =
-          (resource.contents.single as TextResourceContents).text;
       final escapedSrcdoc = const HtmlEscape(
         HtmlEscapeMode.attribute,
       ).convert(viewerHtml);
@@ -4628,7 +4611,7 @@ window.addEventListener('message', (ev) => {
 <pre id="selection-e2e-result"></pre>
 <script>
 window.sentMessages = [];
-let forceSidecarError = false;
+let forcePaneError = false;
 window.addEventListener('message', (ev) => {
   const msg = ev.data;
   if (!msg || msg.jsonrpc !== '2.0') return;
@@ -4667,11 +4650,11 @@ window.addEventListener('message', (ev) => {
     ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
   } else if (msg.method === 'ui/message') {
     ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
-  } else if (msg.method === 'com.google.antigravity/toggle-aux-pane') {
+  } else if (msg.method === 'custom.host/open-pane') {
     ev.source.postMessage({
       jsonrpc: '2.0',
       id: msg.id,
-      result: forceSidecarError ? {isError: true} : {}
+      result: forcePaneError ? {isError: true} : {}
     }, '*');
   } else if (msg.method === 'ui/open-link') {
     ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
@@ -4755,8 +4738,7 @@ function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
           hasErrors: true,
           diagnostics: [{phase: 'paint', kind: 'overflow', summary: 'Right overflowed by 12 pixels'}],
           webPreviewUri: 'http://localhost:54321',
-          livePreviewUrl: 'http://localhost:54321/live#embed=1&previewId=package%3Aapp%2Fcard.dart%3A%3AheroCard&dtdProxy=keepMe',
-          sidecarUri: 'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&previewId=package%3Aapp%2Fcard.dart%3A%3AheroCard&brightness=dark'
+          livePreviewUrl: 'http://localhost:54321/live#embed=1&previewId=package%3Aapp%2Fcard.dart%3A%3AheroCard&dtdProxy=keepMe'
         }
       }
     }, '*');
@@ -4873,8 +4855,7 @@ function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
             {id: 'package:app/b.dart::cardB', previewId: 'package:app/b.dart::cardB', name: 'Card B', group: 'Cards', renderedWidth: 200, renderedHeight: 100, pixelRatio: 2, imageBase64: png400x200, hasErrors: false, diagnostics: []}
           ],
           webPreviewUri: 'http://localhost:54321',
-          livePreviewUrl: 'http://localhost:54321/live#embed=1&previewId=*&dtdProxy=keepMe',
-          sidecarUri: 'sidecar://flutter-widget-preview-live/live/live?root=%2Fproject&previewId=*'
+          livePreviewUrl: 'http://localhost:54321/live#embed=1&previewId=*&dtdProxy=keepMe'
         }
       }
     }, '*');
@@ -4884,7 +4865,7 @@ function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
     q('#select-mode-btn').click();
     q('#zoom-in-btn').click();
     const selectModeAriaOn = q('#select-mode-btn').getAttribute('aria-pressed');
-    forceSidecarError = true;
+    forcePaneError = true;
     const beforeLiveIdx = window.sentMessages.length;
     q('#live-btn').click();
     for (let i = 0; i < 20; i++) {
@@ -4892,7 +4873,7 @@ function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
       await new Promise((r) => setTimeout(r, 5));
     }
     const liveMsgs = messagesAfter(beforeLiveIdx);
-    const liveSidecarUri = liveMsgs.find((m) => m.method === 'com.google.antigravity/toggle-aux-pane')?.params?.uri;
+    const livePaneParams = liveMsgs.find((m) => m.method === 'custom.host/open-pane')?.params;
     const liveOpenUrl = liveMsgs.find((m) => m.method === 'ui/open-link')?.params?.url;
 
     // Drag across full Card A (0..100% -> 1100px source width capped to 1024px!) in Select mode without navigating away!
@@ -4968,7 +4949,7 @@ function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
       clearCtxContent,
       pinBarHiddenAfterClear,
       selectModeAriaOn,
-      liveSidecarUri,
+      livePaneParams,
       liveOpenUrl,
       stillInGalleryAfterSelectModeDrag,
       selectModeAriaAfterEsc,
@@ -5109,9 +5090,16 @@ function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
       expect(res['pinBarHiddenAfterClear'], isTrue);
 
       expect(res['selectModeAriaOn'], 'true');
+      final livePaneParams = (res['livePaneParams'] as Map)
+          .cast<String, Object?>();
+      expect(livePaneParams['paneType'], 'docked');
       expect(
-        res['liveSidecarUri'] as String,
-        allOf([contains('zoom=1.25'), contains('select=1')]),
+        livePaneParams['uri'] as String,
+        allOf([
+          startsWith('pane://preview-host/live?'),
+          contains('zoom=1.25'),
+          contains('select=1'),
+        ]),
       );
       expect(
         res['liveOpenUrl'] as String,
@@ -5336,7 +5324,11 @@ function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
     test('viewer.html enforces 32-selection cap, surfaces save failures, and '
         'uses previewImg width for stepZoom in headless Chrome', () async {
       final res = await _runViewerChromeTest(client, '''
-  // 1. Narrow 20x20 preview: stepZoom(-1) uses previewImg width (20px -> 1.0 -> 75%), not imageWrap (22px -> 1.1 -> 100%).
+  // 1. Narrow 20x20 preview: stepZoom(-1) uses previewImg width (<= 20px -> 75%).
+  const c20 = document.createElement('canvas');
+  c20.width = 20;
+  c20.height = 20;
+  const png20 = c20.toDataURL('image/png').split(',')[1];
   cw.postMessage({
     jsonrpc: '2.0',
     method: 'ui/notifications/tool-result',
@@ -5349,13 +5341,13 @@ function dragOn(cw, targetEl, x1, y1, x2, y2, opts = {}) {
         renderedWidth: 20,
         renderedHeight: 20,
         pixelRatio: 1,
-        imageBase64: '$_samplePngBase64',
+        imageBase64: png20,
         hasErrors: false,
         diagnostics: []
       }
     }
   }, '*');
-  await waitForDom(() => !q('#image-wrap').hidden && q('#preview-img').complete && q('#preview-img').getBoundingClientRect().width > 0, 'narrow-img');
+  await waitForDom(() => !q('#image-wrap').hidden && q('#preview-img').complete && q('#preview-img').getBoundingClientRect().width >= 18, 'narrow-img');
   q('#zoom-out-btn').click();
   const zoomOutFromNarrow = q('#zoom-reset-btn').textContent;
 
@@ -5534,16 +5526,6 @@ resolution: workspace
       expect(renderResult.isError, isFalse);
       expect(processManager.startedCommands, hasLength(1));
       expect(renderResult.structuredContent!['root'], wsRoot.uri);
-      expect(
-        renderResult.structuredContent!['sidecarUri'],
-        'sidecar://flutter-widget-preview-live/live/live?root=%2Fws&'
-        'previewId=package%3Apkg_b%2Fb.dart%3A%3AbPreview&brightness=',
-      );
-      expect(
-        renderResult.structuredContent!['legacySidecarUri'],
-        'sidecar://flutter_widget_preview/live?root=%2Fws&'
-        'previewId=package%3Apkg_b%2Fb.dart%3A%3AbPreview&brightness=',
-      );
 
       final stopResult = await client.callTool(
         CallToolRequest(
@@ -6517,7 +6499,7 @@ window.addEventListener('message', (ev) => {
     }
   } else if (msg.method === 'ui/update-model-context') {
     ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
-  } else if (msg.method === 'com.google.antigravity/toggle-aux-pane' || msg.method === 'ui/open-link') {
+  } else if (msg.method === 'ui/open-link') {
     ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {isError: true}}, '*');
   }
 });

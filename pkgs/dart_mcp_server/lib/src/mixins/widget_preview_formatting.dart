@@ -59,39 +59,6 @@ String _formatCompactDouble(double value) {
   return value == intValue ? '$intValue' : '$value';
 }
 
-Map<String, String> _buildSidecarUriFields({
-  required String previewId,
-  required String root,
-  String? brightness,
-}) => {
-  _sidecarUriKey: _buildSidecarUri(
-    authorityAndPath: _liveSidecarTarget,
-    brightness: brightness,
-    previewId: previewId,
-    root: root,
-  ),
-  _legacySidecarUriKey: _buildSidecarUri(
-    authorityAndPath: _legacySidecarTarget,
-    brightness: brightness,
-    previewId: previewId,
-    root: root,
-  ),
-};
-
-String _buildSidecarUri({
-  required String authorityAndPath,
-  required String previewId,
-  required String root,
-  String? brightness,
-}) {
-  final query = <String>[
-    '${ParameterNames.root}=${Uri.encodeComponent(root)}',
-    '${ParameterNames.previewId}=${Uri.encodeComponent(previewId)}',
-    '${ParameterNames.brightness}=${Uri.encodeComponent(brightness ?? '')}',
-  ].join('&');
-  return 'sidecar://$authorityAndPath?$query';
-}
-
 String? _stripDataUriPrefix(String? imageBase64) {
   if (imageBase64 == null) return null;
   final commaIndex = imageBase64.indexOf(',');

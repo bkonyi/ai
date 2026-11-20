@@ -21,21 +21,6 @@ const widgetPreviewViewerScriptTail = r'''
     return trimmed;
   }
 
-  function extractQueryParam(uri, key) {
-    if (typeof uri !== 'string' || !uri) return null;
-    const qIdx = uri.indexOf('?');
-    if (qIdx < 0) return null;
-    for (const pair of uri.substring(qIdx + 1).split('&')) {
-      if (!pair) continue;
-      const eqIdx = pair.indexOf('=');
-      const k = eqIdx >= 0 ? pair.substring(0, eqIdx) : pair;
-      try {
-        if (decodeURIComponent(k) === key) return eqIdx >= 0 ? decodeURIComponent(pair.substring(eqIdx + 1)) : '';
-      } catch (_) {}
-    }
-    return null;
-  }
-
   function fileUriToPath(raw) {
     if (typeof raw !== 'string' || !raw) return null;
     if (!/^file:/i.test(raw)) return raw;
@@ -58,23 +43,22 @@ const widgetPreviewViewerScriptTail = r'''
     'embed', 'previewId', 'brightness', 'width', 'height', 'textScale', 'zoom', 'select',
   ]);
 
-  function buildSidecarUri(baseUri, authorityAndPath) {
-    const sidecarRoot = state.sidecarRoot || fileUriToPath(state.root);
-    if (sidecarRoot) {
-      const params = [
-        'root=' + encodeURIComponent(sidecarRoot),
-        'previewId=' + encodeURIComponent(state.previewId || ALL_PREVIEWS_ID),
-        'brightness=' + encodeURIComponent(state.brightness || ''),
-      ];
-      if (hasNonDefaultZoom()) {
-        params.push('zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom)));
-      }
-      if (state.selectMode) {
-        params.push('select=1');
-      }
-      return 'sidecar://' + authorityAndPath + '?' + params.join('&');
+  function buildLivePaneUri(baseUri) {
+    const projectPath = state.projectPath || fileUriToPath(state.root);
+    if (!baseUri || !projectPath) return null;
+    const params = [
+      'root=' + encodeURIComponent(projectPath),
+      'previewId=' + encodeURIComponent(state.previewId || ALL_PREVIEWS_ID),
+      'brightness=' + encodeURIComponent(state.brightness || ''),
+    ];
+    if (hasNonDefaultZoom()) {
+      params.push('zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom)));
     }
-    return baseUri || null;
+    if (state.selectMode) {
+      params.push('select=1');
+    }
+    const sep = baseUri.includes('?') ? (baseUri.endsWith('?') || baseUri.endsWith('&') ? '' : '&') : '?';
+    return baseUri + sep + params.join('&');
   }
 
   function computeLivePreviewUrl() {
@@ -171,7 +155,7 @@ const widgetPreviewViewerScriptTail = r'''
         clearSelections({notifyHost: false});
       }
       if (normalized) state.root = normalized;
-      state.sidecarRoot = fileUriToPath(args.root);
+      state.projectPath = fileUriToPath(args.root);
     }
     if (typeof args.previewId === 'string' && args.previewId.trim() && args.previewId.trim() !== ALL_PREVIEWS_ID) {
       state.previewId = args.previewId;
@@ -203,15 +187,11 @@ const widgetPreviewViewerScriptTail = r'''
       state.root = normalizeFileRootUri(state.root);
     }
 
-    const scSidecarRoot = extractQueryParam(sc.sidecarUri, 'root') || extractQueryParam(sc.legacySidecarUri, 'root');
-    if (scSidecarRoot) state.sidecarRoot = scSidecarRoot;
-    else if (typeof sc.root === 'string' && sc.root && !/^file:/i.test(sc.root)) state.sidecarRoot = sc.root;
-    else if (state.root && !state.sidecarRoot) state.sidecarRoot = fileUriToPath(state.root);
+    if (typeof sc.root === 'string' && sc.root && !/^file:/i.test(sc.root)) state.projectPath = sc.root;
+    else if (state.root && !state.projectPath) state.projectPath = fileUriToPath(state.root);
 
     if (typeof sc.webPreviewUri === 'string' && sc.webPreviewUri) state.webPreviewUri = sc.webPreviewUri;
     if (typeof sc.livePreviewUrl === 'string' && sc.livePreviewUrl) state.livePreviewUrl = sc.livePreviewUrl;
-    if (typeof sc.sidecarUri === 'string' && sc.sidecarUri) state.sidecarUri = sc.sidecarUri;
-    if (typeof sc.legacySidecarUri === 'string' && sc.legacySidecarUri) state.legacySidecarUri = sc.legacySidecarUri;
     if (sc.brightness === 'light' || sc.brightness === 'dark') state.brightness = sc.brightness;
     if (typeof sc.textScaleFactor === 'number' && sc.textScaleFactor > 0) state.textScaleFactor = sc.textScaleFactor;
 
@@ -751,10 +731,10 @@ const widgetPreviewViewerScriptTail = r'''
     return /method not found|not supported|unsupported|unknown method/i.test(msg);
   }
 
-  async function openLiveUrlFallback(fallbackPrefix) {
+  async function openLiveUrl() {
     const targetLiveUrl = state.livePreviewUrl || state.webPreviewUri;
     if (!targetLiveUrl) {
-      setStatus(fallbackPrefix || 'Live preview URL unavailable.', true);
+      setStatus('Live preview URL unavailable.', true);
       return;
     }
     try {
@@ -764,65 +744,38 @@ const widgetPreviewViewerScriptTail = r'''
         return;
       }
     } catch (_) {}
-    setStatusWithUrl(fallbackPrefix ? fallbackPrefix + ' ' : 'Live preview: ', targetLiveUrl, false);
+    setStatusWithUrl('Live preview: ', targetLiveUrl, false);
   }
 
-  async function openLiveSidecar() {
-    const primaryUri = buildSidecarUri(state.sidecarUri, 'flutter-widget-preview-live/live/live');
-    const legacyLiveUri = buildSidecarUri(state.legacySidecarUri, 'flutter_widget_preview/live');
-    const legacyRootBase = state.legacySidecarUri
-      ? state.legacySidecarUri.replace(/^sidecar:\/\/flutter_widget_preview\/live(?=\?|$)/, 'sidecar://flutter_widget_preview/')
-      : null;
-    const legacyRootUri = buildSidecarUri(legacyRootBase, 'flutter_widget_preview/');
-    const candidates = [];
-    for (const uri of [primaryUri, legacyLiveUri, legacyRootUri]) {
-      if (uri && !candidates.includes(uri)) candidates.push(uri);
-    }
-    if (candidates.length === 0) {
-      const targetLiveUrl = state.livePreviewUrl || state.webPreviewUri;
-      if (!targetLiveUrl) {
-        setStatus('Live preview URI unavailable.', true);
-        return;
-      }
-      liveBtn.disabled = true;
-      try {
-        await openLiveUrlFallback('');
-      } finally {
-        updateCapabilityUI();
-      }
-      return;
-    }
+  async function openLivePreview() {
     liveBtn.disabled = true;
     try {
-      let result = null, opened = false;
-      for (const candidateUri of candidates) {
-        result = await sendRequest('com.google.antigravity/toggle-aux-pane', {tabType: 'sidecarView', uri: candidateUri});
-        if (!result?.isError) {
-          opened = true;
-          break;
+      if (LIVE_PANE_RPC) {
+        const paneUri = buildLivePaneUri(LIVE_PANE_RPC.uri);
+        if (paneUri) {
+          try {
+            const result = await sendRequest(LIVE_PANE_RPC.method, {
+              ...(LIVE_PANE_RPC.params || {}),
+              uri: paneUri,
+            });
+            if (!result?.isError) {
+              setStatus('Opened live 60fps preview.');
+              return;
+            }
+          } catch (err) {
+            if (!isUnsupportedMethodError(err)) {
+              setStatus('Failed to open live preview: ' + (err?.message || String(err)), true);
+              return;
+            }
+          }
         }
       }
-      if (!opened && result?.isError) {
-        const targetLiveUrl = state.livePreviewUrl || state.webPreviewUri;
-        if (targetLiveUrl) {
-          await openLiveUrlFallback('Live sidecar not running. Live preview:');
-        } else {
-          setStatus('Live preview sidecar is not running.', true);
-        }
-      } else {
-        setStatus('Opened live 60fps preview in side pane.');
-      }
-    } catch (err) {
-      if (isUnsupportedMethodError(err)) {
-        await openLiveUrlFallback('');
-      } else {
-        setStatus('Failed to open live preview: ' + (err?.message || String(err)), true);
-      }
+      await openLiveUrl();
     } finally {
       updateCapabilityUI();
     }
   }
-  liveBtn.addEventListener('click', openLiveSidecar);
+  liveBtn.addEventListener('click', openLivePreview);
 
   window.addEventListener('message', (event) => {
     if (window.parent && window.parent !== window && event.source && event.source !== window.parent) return;

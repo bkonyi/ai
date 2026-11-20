@@ -2,19 +2,29 @@
 // for details. All rights reserved. Use of this source code is governed by a
 // BSD-style license that can be found in the LICENSE file.
 
+import 'dart:convert';
+
 import 'widget_preview_viewer_script.dart';
 import 'widget_preview_viewer_selection_script.dart';
 import 'widget_preview_viewer_styles.dart';
 
-/// Self-contained SEP-1865 MCP App HTML document for `ui://widget-preview/viewer.html`.
-const widgetPreviewViewerHtml =
-    widgetPreviewViewerHeadStyles +
-    _widgetPreviewViewerBodyAndCoreScript +
-    widgetPreviewViewerSelectionScript +
-    widgetPreviewViewerScriptTail;
+/// Builds the self-contained SEP-1865 MCP App HTML document for
+/// `ui://widget-preview/viewer.html`.
+String buildWidgetPreviewViewerHtml({
+  Map<String, Object?>? livePreviewPaneRpc,
+}) {
+  final encodedConfig = livePreviewPaneRpc == null
+      ? 'null'
+      : jsonEncode(livePreviewPaneRpc).replaceAll('</', r'<\/');
+  return widgetPreviewViewerHeadStyles +
+      _widgetPreviewViewerBodyPrefix +
+      encodedConfig +
+      _widgetPreviewViewerBodyAndCoreScript +
+      widgetPreviewViewerSelectionScript +
+      widgetPreviewViewerScriptTail;
+}
 
-const _widgetPreviewViewerBodyAndCoreScript =
-    r'''
+const _widgetPreviewViewerBodyPrefix = r'''
 <body>
 <div id="app-root">
   <div class="header-bar">
@@ -99,6 +109,11 @@ const _widgetPreviewViewerBodyAndCoreScript =
 (() => {
   'use strict';
 
+  const LIVE_PANE_RPC = ''';
+
+const _widgetPreviewViewerBodyAndCoreScript =
+    r''';
+
   const PROTOCOL_VERSION = '2026-01-26', ALL_PREVIEWS_ID = '*';
   const MAX_INLINE_HEIGHT_PX = 680, MAX_PREVIEW_IMAGE_HEIGHT_PX = 382, INITIAL_RESULT_FALLBACK_MS = 120;
   const MIN_ZOOM = 0.25, MAX_ZOOM = 4.0, ZOOM_STEP = 0.25, ZOOM_EPSILON = 1e-6;
@@ -129,11 +144,11 @@ const _widgetPreviewViewerBodyAndCoreScript =
 
   const state = {
     initialized: false, hostCapabilities: {}, hostContext: {},
-    root: null, sidecarRoot: null, previewId: null, previewName: null, previews: [], loadedPreviewsForRoot: null,
+    root: null, projectPath: null, previewId: null, previewName: null, previews: [], loadedPreviewsForRoot: null,
     width: null, height: null, devicePixelRatio: null, brightness: null, textScaleFactor: null, zoom: null,
     renderedWidth: null, renderedHeight: null, pixelRatio: 1, imageBase64: null,
     hasErrors: false, diagnostics: [], compileError: null, diagnosticsExpanded: false,
-    webPreviewUri: null, livePreviewUrl: null, sidecarUri: null, legacySidecarUri: null,
+    webPreviewUri: null, livePreviewUrl: null,
     selections: [], selectMode: false, contextAttached: false, attaching: false, sending: false,
     gallerySnapshot: null, renderedGallerySnapshotId: 0, galleryLazyEpoch: 0,
     renderSeq: 0, rendering: false, toolResultReceived: false, sizeReportingReady: false,
@@ -314,7 +329,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
     zoomResetBtn.disabled = !zoomAvailable;
     zoomInBtn.disabled = !zoomAvailable || (state.zoom !== null && state.zoom >= MAX_ZOOM - ZOOM_EPSILON);
     syncBtn.disabled = !canCallTools || !hasTarget || state.rendering;
-    liveBtn.disabled = !(state.livePreviewUrl || state.webPreviewUri || state.sidecarUri || state.legacySidecarUri || state.root);
+    liveBtn.disabled = !(state.livePreviewUrl || state.webPreviewUri || (LIVE_PANE_RPC && state.root));
   }
 
   function parsePositiveNumber(raw) {

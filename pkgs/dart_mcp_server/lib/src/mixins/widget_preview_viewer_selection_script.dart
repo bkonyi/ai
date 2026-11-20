@@ -468,7 +468,7 @@ const widgetPreviewViewerSelectionScript = r'''
 
   async function saveSelectionsBestEffort(selectionsPayload) {
     if (!state.initialized || !state.hostCapabilities?.serverTools) return false;
-    const projectRoot = normalizeFileRootUri(state.root) || state.sidecarRoot || null;
+    const projectRoot = normalizeFileRootUri(state.root) || state.projectPath || null;
     try {
       const res = await sendRequest('tools/call', {
         name: 'save_widget_preview_selection',

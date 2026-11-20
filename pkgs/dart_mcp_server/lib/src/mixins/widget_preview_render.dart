@@ -93,11 +93,6 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
                 ],
                 _webPreviewUriKey: ?session.webPreviewUri,
                 _livePreviewUrlKey: ?livePreviewUrl,
-                ..._buildSidecarUriFields(
-                  brightness: brightness,
-                  previewId: targetPreviewId,
-                  root: normalizedRoot,
-                ),
               },
             )..failureReason = CallToolFailureReason.wrappedServiceIssue;
           }
@@ -198,11 +193,6 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             _diagnosticsKey: diagnostics,
             _webPreviewUriKey: ?session.webPreviewUri,
             _livePreviewUrlKey: ?livePreviewUrl,
-            ..._buildSidecarUriFields(
-              brightness: resolvedBrightness,
-              previewId: resolvedPreviewId,
-              root: normalizedRoot,
-            ),
           },
         );
         if (hasErrors) {
@@ -466,11 +456,6 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
         _previewsKey: galleryItems,
         _webPreviewUriKey: ?session.webPreviewUri,
         _livePreviewUrlKey: ?livePreviewUrl,
-        ..._buildSidecarUriFields(
-          brightness: brightness,
-          previewId: _allPreviewsWildcard,
-          root: normalizedRoot,
-        ),
       },
     );
     if (hasRpcError) {

@@ -95,14 +95,12 @@ const _imageDeferredKey = 'imageDeferred';
 const _isGalleryKey = 'isGallery';
 const _kindKey = 'kind';
 const _layoutPhase = 'layout';
-const _legacySidecarTarget = 'flutter_widget_preview/live';
-const _legacySidecarUriKey = 'legacySidecarUri';
 const _lenientUtf8Decoder = Utf8Decoder(allowMalformed: true);
 const _listFlag = '--list';
 const _listPreviewsMethod = 'listPreviews';
+const _livePreviewPaneEnvVar = 'DART_MCP_LIVE_PREVIEW_PANE';
 const _livePreviewUrlKey = 'livePreviewUrl';
 const _liveSegment = 'live';
-const _liveSidecarTarget = 'flutter-widget-preview-live/live/live';
 const _machineFlag = '--machine';
 const _maxCollectedLogLines = 500;
 const _maxInlineGalleryImageChars = 650_000;
@@ -126,7 +124,6 @@ const _scaffoldConnectedEvent = 'Connected';
 const _scaffoldConnectedKey = 'scaffoldConnected';
 const _scaffoldServiceKey = 'scaffoldService';
 const _scaffoldStreamKey = 'scaffoldStream';
-const _sidecarUriKey = 'sidecarUri';
 const _startSubcommand = 'start';
 const _stoppedKey = 'stopped';
 const _summaryKey = 'summary';
@@ -177,6 +174,9 @@ base mixin WidgetPreviewSupport
   bool _isShuttingDown = false;
 
   Iterable<DartToolingDaemon> get _connectedDtds => connectedDtds;
+
+  late final Map<String, Object?>? _livePreviewPaneRpc =
+      parseLivePreviewPaneEnv(Platform.environment[_livePreviewPaneEnvVar]);
 
   /// Connects to a DTD WebSocket URI. Overridable for testing.
   @visibleForTesting
@@ -476,7 +476,9 @@ base mixin WidgetPreviewSupport
     contents: [
       TextResourceContents(
         uri: request.uri,
-        text: widgetPreviewViewerHtml,
+        text: buildWidgetPreviewViewerHtml(
+          livePreviewPaneRpc: _livePreviewPaneRpc,
+        ),
         mimeType: _mcpAppMimeType,
         meta: Meta.fromMap(const {
           _uiMetaKey: {_prefersBorderKey: false},
@@ -728,4 +730,32 @@ base mixin WidgetPreviewSupport
     }
     await super.shutdown();
   }
+}
+
+/// Parses `DART_MCP_LIVE_PREVIEW_PANE` JSON config.
+@visibleForTesting
+Map<String, Object?>? parseLivePreviewPaneEnv(String? raw) {
+  final trimmed = raw?.trim();
+  if (trimmed == null || trimmed.isEmpty) return null;
+  final decoded = jsonDecode(trimmed);
+  if (decoded case {
+    'method': final String method,
+    'uri': final String uri,
+  } when method.isNotEmpty && uri.isNotEmpty) {
+    final rawParams = decoded['params'];
+    if (rawParams != null && rawParams is! Map<String, Object?>) {
+      throw const FormatException(
+        '$_livePreviewPaneEnvVar "params" must be a JSON object.',
+      );
+    }
+    return {
+      'method': method,
+      'uri': uri,
+      if (rawParams is Map<String, Object?>) 'params': rawParams,
+    };
+  }
+  throw const FormatException(
+    '$_livePreviewPaneEnvVar must be a JSON object with non-empty '
+    '"method" and "uri" strings.',
+  );
 }

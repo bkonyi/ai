@@ -118,13 +118,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
           );
         }
 
-        if (sync) {
-          if (!await _isScaffoldReady(session, scaffoldConnected: true)) {
-            await _ensureScaffoldConnected(session);
-          }
-        } else {
-          await _ensureScaffoldConnected(session);
-        }
+        await _ensureScaffoldReady(session, sync: sync);
 
         final captureResponse = await _callScaffoldService(
           session,
@@ -241,13 +235,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
       (entry) => entry[_hasErrorKey] != true,
     );
     if (hasCapturablePreviews) {
-      if (sync) {
-        if (!await _isScaffoldReady(session, scaffoldConnected: true)) {
-          await _ensureScaffoldConnected(session);
-        }
-      } else {
-        await _ensureScaffoldConnected(session);
-      }
+      await _ensureScaffoldReady(session, sync: sync);
     }
 
     final galleryItems = <Map<String, Object?>>[];
@@ -416,6 +404,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
         });
       } on Object catch (error) {
         if (error is _UnsupportedFlutterVersionException ||
+            error is _TransientScaffoldDisappearedException ||
             _isRecoverableSessionFailure(error, session.dtd)) {
           rethrow;
         }
@@ -488,5 +477,15 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
       toolResult.failureReason = CallToolFailureReason.wrappedServiceIssue;
     }
     return toolResult;
+  }
+
+  Future<void> _ensureScaffoldReady(
+    _ResolvedPreviewSession session, {
+    required bool sync,
+  }) async {
+    if (sync && await _isScaffoldReady(session, scaffoldConnected: true)) {
+      return;
+    }
+    await _ensureScaffoldConnected(session);
   }
 }

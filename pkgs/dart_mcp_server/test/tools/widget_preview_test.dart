@@ -5451,6 +5451,242 @@ resolution: workspace
       },
     );
 
+    test('save_widget_preview_selection rejects > 32 selections and > 16MB '
+        'total crop bytes', () async {
+      final tooManyResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.saveWidgetPreviewSelection.name,
+          arguments: {
+            ParameterNames.selections: [
+              for (var i = 0; i < 33; i++)
+                {
+                  'kind': 'point',
+                  'previewId': 'package:app/a.dart::p1',
+                  'x': i,
+                  'y': i,
+                },
+            ],
+          },
+        ),
+      );
+      expect(tooManyResult.isError, isTrue);
+      expect(
+        (tooManyResult.content.single as TextContent).text,
+        contains('exceeds maximum of 32'),
+      );
+
+      final largePngBytes = Uint8List(4 * 1024 * 1024)
+        ..setRange(0, 8, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+      final largePngBase64 = base64Encode(largePngBytes);
+      final tooHeavyResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.saveWidgetPreviewSelection.name,
+          arguments: {
+            ParameterNames.selections: [
+              for (var i = 0; i < 5; i++)
+                {
+                  'kind': 'region',
+                  'previewId': 'package:app/a.dart::p1',
+                  'x': 0,
+                  'y': 0,
+                  'width': 10,
+                  'height': 10,
+                  'croppedImageBase64': largePngBase64,
+                },
+            ],
+          },
+        ),
+      );
+      expect(tooHeavyResult.isError, isTrue);
+      expect(
+        (tooHeavyResult.content.single as TextContent).text,
+        contains('Total cropped PNG payload exceeds'),
+      );
+    });
+
+    test('stop_widget_preview cancels startup while processManager.start is '
+        'still awaiting', () async {
+      final startCompleter = Completer<_ControllableProcess>();
+      final startInvoked = Completer<void>();
+      processManager.onStart(
+        [
+          sdk.flutterExecutablePath,
+          'widget-preview',
+          'start',
+          '--headless',
+          '--machine',
+        ],
+        (_) {
+          if (!startInvoked.isCompleted) startInvoked.complete();
+          return startCompleter.future;
+        },
+      );
+
+      final listFuture = client.callTool(
+        CallToolRequest(
+          name: ToolNames.listWidgetPreviews.name,
+          arguments: {ParameterNames.root: projectRoot.uri},
+        ),
+      );
+      await startInvoked.future;
+
+      final stopResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.stopWidgetPreview.name,
+          arguments: {ParameterNames.root: projectRoot.uri},
+        ),
+      );
+      expect(stopResult.isError, isFalse);
+      expect(stopResult.structuredContent, {'stopped': true});
+
+      final process = _ControllableProcess(pid: 7777);
+      startCompleter.complete(process);
+      final listResult = await listFuture;
+      expect(listResult.isError, isTrue);
+      expect(processManager.killedPids, contains(7777));
+    });
+
+    test('render_widget_preview gallery aborts gallery capture when scaffold '
+        'disappears mid-capture', () async {
+      final headlessDtd = await _FakeDtdBroker.start();
+      addTearDown(headlessDtd.close);
+
+      headlessDtd.registerPreviewSession(
+        previewService: 'widget-preview-gallery-transient',
+        scaffoldService: 'PreviewScaffold-gallery-transient',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onListPreviews: (_) => {
+          'type': 'PreviewListResponse',
+          'previews': [
+            {'id': 'package:app/a.dart::p1', 'name': 'P1', 'hasError': false},
+          ],
+        },
+        onCapturePreview: (_) {
+          headlessDtd.unregisterService('PreviewScaffold-gallery-transient');
+          throw RpcException.methodNotFound(
+            'PreviewScaffold-gallery-transient.capturePreview',
+          );
+        },
+      );
+
+      final process = _ControllableProcess(pid: 7878);
+      processManager.onStart(
+        [
+          sdk.flutterExecutablePath,
+          'widget-preview',
+          'start',
+          '--headless',
+          '--machine',
+        ],
+        (_) {
+          final startedPayload = jsonEncode([
+            {
+              'event': 'widget_preview.started',
+              'params': {
+                'url': 'http://localhost:54321',
+                'dtdUri': headlessDtd.uri.toString(),
+                'previewService': 'widget-preview-gallery-transient',
+                'scaffoldService': 'PreviewScaffold-gallery-transient',
+                'projectRoot': _projectPath,
+              },
+            },
+          ]);
+          process.emitStdout('$startedPayload\n');
+          return process;
+        },
+      );
+
+      final galleryResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {ParameterNames.root: projectRoot.uri},
+        ),
+      );
+      expect(galleryResult.isError, isTrue);
+      expect(
+        (galleryResult.content.single as TextContent).text,
+        contains('RPC error'),
+      );
+      expect(processManager.killedPids, isEmpty);
+    });
+
+    test('omits non-http/https webPreviewUri from structuredContent and '
+        'livePreviewUrl', () async {
+      final headlessDtd = await _FakeDtdBroker.start();
+      addTearDown(headlessDtd.close);
+
+      headlessDtd.registerPreviewSession(
+        previewService: 'widget-preview-unsafe-url',
+        scaffoldService: 'PreviewScaffold-unsafe-url',
+        projectRoot: _projectPath,
+        webPreviewUri: 'javascript:alert(1)',
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'compileSuccess': true,
+        },
+        onCapturePreview: (params) => {
+          'type': 'CapturePreviewResponse',
+          'previewId': params['previewId'],
+          'renderedWidth': 100.0,
+          'renderedHeight': 100.0,
+          'pixelRatio': 1.0,
+          'imageBase64': _samplePngBase64,
+          'hasErrors': false,
+          'diagnostics': <Map<String, Object?>>[],
+        },
+      );
+
+      processManager.onStart(
+        [
+          sdk.flutterExecutablePath,
+          'widget-preview',
+          'start',
+          '--headless',
+          '--machine',
+        ],
+        (_) {
+          final process = _ControllableProcess(pid: 7979);
+          final startedPayload = jsonEncode([
+            {
+              'event': 'widget_preview.started',
+              'params': {
+                'url': 'javascript:alert(1)',
+                'dtdUri': headlessDtd.uri.toString(),
+                'previewService': 'widget-preview-unsafe-url',
+                'scaffoldService': 'PreviewScaffold-unsafe-url',
+                'projectRoot': _projectPath,
+              },
+            },
+          ]);
+          process.emitStdout('$startedPayload\n');
+          return process;
+        },
+      );
+
+      final renderResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: 'package:app/a.dart::p1',
+          },
+        ),
+      );
+      expect(renderResult.isError, isFalse);
+      expect(
+        renderResult.structuredContent!.containsKey('webPreviewUri'),
+        isFalse,
+      );
+      expect(
+        renderResult.structuredContent!.containsKey('livePreviewUrl'),
+        isFalse,
+      );
+    });
+
     test(
       'resolves Pub Workspace ** globstar entries for nested members',
       () async {
@@ -5781,7 +6017,10 @@ final class _FakeProcessManager implements ProcessManager {
       >[];
   final _startHandlers =
       <
-        ({List<String> command, _ControllableProcess Function(String?) handler})
+        ({
+          List<String> command,
+          FutureOr<_ControllableProcess> Function(String?) handler,
+        })
       >[];
 
   void onRun(
@@ -5796,7 +6035,7 @@ final class _FakeProcessManager implements ProcessManager {
 
   void onStart(
     List<String> command,
-    _ControllableProcess Function(String? workingDirectory) handler,
+    FutureOr<_ControllableProcess> Function(String? workingDirectory) handler,
   ) {
     _startHandlers.removeWhere(
       (entry) => const ListEquality<String>().equals(entry.command, command),
@@ -5817,7 +6056,7 @@ final class _FakeProcessManager implements ProcessManager {
     lastStartRunInShell = runInShell;
     for (final entry in _startHandlers) {
       if (const ListEquality<Object>().equals(entry.command, command)) {
-        final process = entry.handler(workingDirectory);
+        final process = await entry.handler(workingDirectory);
         _processes[process.pid] = process;
         return process;
       }

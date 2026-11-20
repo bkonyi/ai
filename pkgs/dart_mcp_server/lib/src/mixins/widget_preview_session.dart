@@ -528,7 +528,6 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
       }
 
       final webPreviewUri = _extractWebPreviewUri(info.result);
-      _cachedExternalServices[rootKey] = previewService;
       return _DtdMatchedSession(
         _ResolvedPreviewSession(
           dtd: dtd,
@@ -714,12 +713,22 @@ Future<void> _tryPopulateWebPreviewUri(
 }
 
 String? _extractWebPreviewUri(Map<String, Object?> serviceInfo) =>
-    switch (serviceInfo[_webPreviewUriKey] ??
-    serviceInfo[_urlKey] ??
-    serviceInfo[_appUrlKey]) {
-      final String uri when uri.isNotEmpty => uri,
-      _ => null,
-    };
+    _sanitizeWebPreviewUri(
+      serviceInfo[_webPreviewUriKey] ??
+          serviceInfo[_urlKey] ??
+          serviceInfo[_appUrlKey],
+    );
+
+String? _sanitizeWebPreviewUri(Object? raw) {
+  if (raw is! String || raw.isEmpty) return null;
+  final parsed = Uri.tryParse(raw);
+  if (parsed == null ||
+      !parsed.hasAuthority ||
+      (parsed.scheme != _httpScheme && parsed.scheme != _httpsScheme)) {
+    return null;
+  }
+  return raw;
+}
 
 void _updateWebPreviewUri(
   _ResolvedPreviewSession session,

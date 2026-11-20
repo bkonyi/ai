@@ -37,7 +37,6 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
       await _disposeHeadlessSession(headless);
       return;
     }
-    _cachedExternalServices.remove(rootKey);
     if (session.ownsDtdConnection) {
       await _closeDtdQuietly(session.dtd);
     }
@@ -432,10 +431,9 @@ _StartedEventInspection? _inspectStartedEvents(
         ),
       );
     }
-    final webPreviewUri = switch (params[_urlKey] ?? params[_appUrlKey]) {
-      final String url when url.isNotEmpty => url,
-      _ => null,
-    };
+    final webPreviewUri = _sanitizeWebPreviewUri(
+      params[_urlKey] ?? params[_appUrlKey],
+    );
     return _ValidStartedEvent(
       _StartedPreviewEvent(
         dtdUri: dtdUri,

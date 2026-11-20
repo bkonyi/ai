@@ -167,7 +167,6 @@ base mixin WidgetPreviewSupport
         RootsTrackingSupport,
         DartToolingDaemonSupport
     implements ProcessManagerSupport, SdkSupport, FileSystemSupport {
-  final _cachedExternalServices = <String, String>{};
   final _headlessSessions = <String, _HeadlessPreviewSession>{};
   final _pendingHeadlessSessions = <String, Future<_HeadlessPreviewSession>>{};
   final _selectionSnapshotsByRootKey =
@@ -719,7 +718,6 @@ base mixin WidgetPreviewSupport
     final attempts = _startingAttempts.values.toList();
     _startingAttempts.clear();
     _pendingHeadlessSessions.clear();
-    _cachedExternalServices.clear();
     for (final attempt in attempts) {
       await attempt.cancel(_terminateProcessGroup);
     }

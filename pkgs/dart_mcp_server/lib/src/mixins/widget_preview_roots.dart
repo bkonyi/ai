@@ -5,6 +5,7 @@
 part of 'widget_preview.dart';
 
 const _globWildcard = '*';
+const _globstarSegment = '**';
 const _pubspecYamlFileName = 'pubspec.yaml';
 const _resolutionKey = 'resolution';
 const _workspaceKey = 'workspace';
@@ -377,19 +378,54 @@ bool _matchesWorkspaceEntry(
     return false;
   }
   final patternSegments = p.posix.split(normalized);
-  if (patternSegments.length != relativeSegments.length) {
-    return false;
-  }
-  for (var i = 0; i < patternSegments.length; i++) {
-    final pattern = patternSegments[i];
-    if (pattern == '..') return false;
+  if (patternSegments.contains('..')) return false;
+  return _matchWorkspaceSegments(
+    patternSegments,
+    0,
+    relativeSegments,
+    0,
+    isWindowsStyle: isWindowsStyle,
+  );
+}
+
+bool _matchWorkspaceSegments(
+  List<String> patternSegments,
+  int pi,
+  List<String> relativeSegments,
+  int ri, {
+  required bool isWindowsStyle,
+}) {
+  while (pi < patternSegments.length) {
+    final pattern = patternSegments[pi];
+    if (pattern == _globstarSegment) {
+      while (pi + 1 < patternSegments.length &&
+          patternSegments[pi + 1] == _globstarSegment) {
+        pi++;
+      }
+      if (pi == patternSegments.length - 1) return ri < relativeSegments.length;
+      for (var k = ri; k <= relativeSegments.length; k++) {
+        if (_matchWorkspaceSegments(
+          patternSegments,
+          pi + 1,
+          relativeSegments,
+          k,
+          isWindowsStyle: isWindowsStyle,
+        )) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (ri >= relativeSegments.length) return false;
     final wildcardPattern = RegExp(
       '^${pattern.split(_globWildcard).map(RegExp.escape).join('.*')}\$',
       caseSensitive: !isWindowsStyle,
     );
-    if (!wildcardPattern.hasMatch(relativeSegments[i])) return false;
+    if (!wildcardPattern.hasMatch(relativeSegments[ri])) return false;
+    pi++;
+    ri++;
   }
-  return true;
+  return ri == relativeSegments.length;
 }
 
 sealed class _RootValidationResult {

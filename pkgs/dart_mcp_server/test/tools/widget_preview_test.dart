@@ -5450,6 +5450,71 @@ resolution: workspace
         expect(fallbackWorkingDirs, [unlistedPath, malformedPath]);
       },
     );
+
+    test(
+      'resolves Pub Workspace ** globstar entries for nested members',
+      () async {
+        const wsPath = '/ws_globstar';
+        const nestedPkgPath = '$wsPath/packages/group/nested_pkg';
+        fileSystem.file('$wsPath/pubspec.yaml')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('''
+name: globstar_ws
+environment:
+  sdk: ^3.12.0
+workspace:
+  - packages/**
+''');
+        fileSystem.file('$nestedPkgPath/pubspec.yaml')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('''
+name: nested_pkg
+resolution: workspace
+''');
+        testHarness.mcpClient.addRoot(testHarness.rootForPath(wsPath));
+
+        final externalDtd = await _FakeDtdBroker.start();
+        addTearDown(externalDtd.close);
+        externalDtd.registerPreviewSession(
+          previewService: 'widget-preview-globstar',
+          scaffoldService: 'PreviewScaffold-globstar',
+          projectRoot: wsPath,
+          onListPreviews: (_) => {
+            'type': 'PreviewListResponse',
+            'previews': [
+              {
+                'id': 'package:nested_pkg/a.dart::p1',
+                'name': 'P1',
+                'hasError': false,
+              },
+            ],
+          },
+        );
+        processManager.onRun(
+          [sdk.dartExecutablePath, 'tooling-daemon', '--list'],
+          (_) => ProcessResult(
+            300,
+            0,
+            jsonEncode([
+              {'wsUri': externalDtd.uri.toString()},
+            ]),
+            '',
+          ),
+        );
+
+        final result = await client.callTool(
+          CallToolRequest(
+            name: ToolNames.listWidgetPreviews.name,
+            arguments: {ParameterNames.root: 'file://$nestedPkgPath'},
+          ),
+        );
+        expect(result.isError, isNot(true));
+        expect(
+          (result.content.single as TextContent).text,
+          contains('package:nested_pkg/a.dart::p1'),
+        );
+      },
+    );
   });
 }
 

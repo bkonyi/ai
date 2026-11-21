@@ -880,8 +880,73 @@ const widgetPreviewViewerScriptTail = r'''
     }
   }
 
+  let copyIdTimer = 0;
+  function syncCopyIdUI() {
+    const canCopy = !isGalleryMode() && Boolean(state.previewId && state.previewId !== ALL_PREVIEWS_ID);
+    copyIdBtn.hidden = !canCopy;
+    if (!canCopy) return;
+    if (!copyIdTimer) {
+      const shortName = state.previewId.split('::').pop() || state.previewId;
+      copyIdBtn.textContent = shortName;
+      copyIdBtn.title = 'Copy previewId: ' + state.previewId;
+    }
+  }
+
+  function syncCompareUI() {
+    const prevSrc = !isGalleryMode() &&
+      state.previewId &&
+      state.previewId !== ALL_PREVIEWS_ID &&
+      state.previousPreviewId === state.previewId
+      ? state.previousSrc
+      : null;
+    const hasPrev = Boolean(prevSrc && state.imageBase64);
+    compareBtn.hidden = !hasPrev;
+    if (!hasPrev) {
+      state.compareMode = false;
+    }
+    const active = hasPrev && state.compareMode;
+    compareBtn.classList.toggle('active', active);
+    compareBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    compareBar.hidden = !active;
+    previewImgBefore.hidden = !active;
+    compareCurtain.hidden = !active;
+    if (active) {
+      if (previewImgBefore.getAttribute('src') !== prevSrc) previewImgBefore.src = prevSrc;
+      const pct = Math.max(0, Math.min(100, Number(state.comparePercent) || 50));
+      previewImgBefore.style.clipPath = 'inset(0 ' + (100 - pct) + '% 0 0)';
+      compareCurtain.style.left = pct + '%';
+      compareSlider.value = String(pct);
+    } else {
+      previewImgBefore.removeAttribute('src');
+    }
+  }
+
+  copyIdBtn.addEventListener('click', () => {
+    if (!state.previewId || state.previewId === ALL_PREVIEWS_ID) return;
+    navigator.clipboard?.writeText(state.previewId).catch(() => {});
+    clearTimeout(copyIdTimer);
+    copyIdBtn.textContent = 'Copied!';
+    copyIdTimer = setTimeout(() => {
+      copyIdTimer = 0;
+      syncCopyIdUI();
+    }, 1200);
+  });
+
+  compareBtn.addEventListener('click', () => {
+    state.compareMode = !state.compareMode;
+    syncCompareUI();
+    reportSizeChanged();
+  });
+
+  compareSlider.addEventListener('input', () => {
+    state.comparePercent = Number(compareSlider.value);
+    syncCompareUI();
+  });
+
   syncZoomUI();
   syncSelectModeUI();
+  syncCopyIdUI();
+  syncCompareUI();
   updateCapabilityUI();
   init();
 })();

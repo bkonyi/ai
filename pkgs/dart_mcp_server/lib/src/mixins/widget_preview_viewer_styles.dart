@@ -154,6 +154,11 @@ const widgetPreviewViewerHeadStyles =
   .status-text.error { color: var(--wp-danger-text); }
   .status-link { color: var(--wp-accent); font-family: var(--wp-font-mono); text-decoration: underline; word-break: break-all; user-select: all; }
   .meta-text { font-family: var(--wp-font-mono); font-size: 11px; color: var(--wp-text-secondary); }
+  .copy-id-btn { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--wp-font-mono); font-size: 11px; }
+  .preview-img-before { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; user-select: none; z-index: 1; }
+  .compare-curtain { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--wp-accent); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85); pointer-events: none; z-index: 2; }
+  .compare-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-top: 1px solid var(--wp-border-primary); background: var(--wp-bg-secondary); font-size: 11px; }
+  #compare-slider { flex: 1 1 auto; accent-color: var(--wp-accent); cursor: ew-resize; }
 </style>
 </head>
 ''';

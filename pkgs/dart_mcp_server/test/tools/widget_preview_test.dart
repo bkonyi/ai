@@ -6107,6 +6107,54 @@ resolution: workspace
       );
       expect(secondSingle.structuredContent?['unchangedFromPrevious'], isTrue);
     });
+
+    test('viewer.html supports Before/After curtain slider and Copy ID pill '
+        'in headless Chrome', () async {
+      const secondPngBase64 =
+          'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQ'
+          'DwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      final result = await _runViewerChromeTest(client, '''
+const sendToolResult = (img) => cw.postMessage({
+  jsonrpc: '2.0',
+  method: 'ui/notifications/tool-result',
+  params: {
+    structuredContent: {
+      root: 'file:///project',
+      previewId: 'package:my_app/card.dart::cardPreview',
+      name: 'Card',
+      renderedWidth: 320,
+      renderedHeight: 200,
+      pixelRatio: 1,
+      imageBase64: img,
+      hasErrors: false,
+      diagnostics: []
+    }
+  }
+}, '*');
+await new Promise((r) => setTimeout(r, 80));
+sendToolResult('$_samplePngBase64');
+await waitForDom(() => !q('#copy-id-btn').hidden && q('#preview-img').getAttribute('src'), 'first render');
+const copyVisible = !q('#copy-id-btn').hidden;
+const compareHiddenInitially = q('#compare-btn').hidden;
+sendToolResult('$secondPngBase64');
+await waitForDom(() => !q('#compare-btn').hidden, 'compare btn');
+const compareVisibleAfterEdit = !q('#compare-btn').hidden;
+q('#compare-btn').click();
+const compareBarVisible = !q('#compare-bar').hidden;
+const beforeVisible = !q('#preview-img-before').hidden;
+payload = {ok: true, copyVisible, compareHiddenInitially, compareVisibleAfterEdit, compareBarVisible, beforeVisible};
+''');
+      if (result == null) {
+        markTestSkipped('No Chrome/Chromium binary found in PATH');
+        return;
+      }
+      expect(result['ok'], isTrue, reason: '${result['error']}');
+      expect(result['copyVisible'], isTrue);
+      expect(result['compareHiddenInitially'], isTrue);
+      expect(result['compareVisibleAfterEdit'], isTrue);
+      expect(result['compareBarVisible'], isTrue);
+      expect(result['beforeVisible'], isTrue);
+    });
   });
 }
 

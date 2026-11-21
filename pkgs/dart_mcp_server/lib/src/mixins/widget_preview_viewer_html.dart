@@ -33,6 +33,7 @@ const _widgetPreviewViewerBodyPrefix = r'''
         <option value="">Loading previews...</option>
       </select>
       <button id="all-previews-btn" type="button" hidden>All Previews</button>
+      <button id="copy-id-btn" class="ctrl-btn copy-id-btn" type="button" hidden title="Copy canonical previewId">Copy ID</button>
     </div>
     <div class="header-right">
       <button id="diag-badge" class="badge badge-clean" type="button" hidden></button>
@@ -77,6 +78,7 @@ const _widgetPreviewViewerBodyPrefix = r'''
       </div>
     </div>
     <button id="select-mode-btn" class="ctrl-btn" type="button" aria-pressed="false" title="Select regions in previews (or hold Shift + drag)">Select</button>
+    <button id="compare-btn" class="ctrl-btn" type="button" hidden aria-pressed="false" title="Compare previous and current render">Before/After</button>
     <button id="sync-btn" type="button">Sync Reload</button>
   </div>
   <div id="diag-drawer" class="diag-drawer" hidden></div>
@@ -86,11 +88,18 @@ const _widgetPreviewViewerBodyPrefix = r'''
     <div id="gallery-root" class="gallery-root" hidden></div>
     <div id="image-wrap" hidden>
       <div id="stage-canvas" class="stage-canvas">
+        <img id="preview-img-before" class="preview-img-before" alt="Previous widget preview" draggable="false" hidden>
         <img id="preview-img" alt="Rendered widget preview" draggable="false">
+        <div id="compare-curtain" class="compare-curtain" hidden></div>
         <div id="selection-layer" class="selection-layer"></div>
         <div id="marquee-box" class="marquee-box" hidden></div>
       </div>
     </div>
+  </div>
+  <div id="compare-bar" class="compare-bar" hidden>
+    <span class="control-label">Before</span>
+    <input id="compare-slider" type="range" min="0" max="100" value="50" aria-label="Before and after split">
+    <span class="control-label">After</span>
   </div>
   <div id="pin-bar" class="pin-bar" hidden>
     <div id="pin-chips" class="pin-chips"></div>
@@ -128,16 +137,18 @@ const _widgetPreviewViewerBodyAndCoreScript =
   const VIEWPORT_PRESETS = {'375x667': {width: 375, height: 667}, '768x1024': {width: 768, height: 1024}, '1280x800': {width: 1280, height: 800}};
 
   const el = (id) => document.getElementById(id);
-  const appRoot = el('app-root'), previewSelect = el('preview-select'), allPreviewsBtn = el('all-previews-btn');
+  const appRoot = el('app-root'), previewSelect = el('preview-select'), allPreviewsBtn = el('all-previews-btn'), copyIdBtn = el('copy-id-btn');
   const diagBadge = el('diag-badge'), liveBtn = el('live-btn');
   const themeLightBtn = el('theme-light'), themeDarkBtn = el('theme-dark');
   const viewportSelect = el('viewport-select'), widthInput = el('width-input'), heightInput = el('height-input');
-  const textScaleSelect = el('text-scale-select'), selectModeBtn = el('select-mode-btn'), syncBtn = el('sync-btn');
+  const textScaleSelect = el('text-scale-select'), selectModeBtn = el('select-mode-btn'), compareBtn = el('compare-btn'), syncBtn = el('sync-btn');
   const diagDrawer = el('diag-drawer');
   const zoomOutBtn = el('zoom-out-btn'), zoomResetBtn = el('zoom-reset-btn'), zoomInBtn = el('zoom-in-btn');
   const stageEl = el('stage'), loadingBadge = el('loading-badge'), stageMessage = el('stage-message');
   const galleryRoot = el('gallery-root'), imageWrap = el('image-wrap'), stageCanvas = el('stage-canvas');
-  const previewImg = el('preview-img'), selectionLayer = el('selection-layer'), marqueeBox = el('marquee-box');
+  const previewImgBefore = el('preview-img-before'), previewImg = el('preview-img'), compareCurtain = el('compare-curtain');
+  const compareBar = el('compare-bar'), compareSlider = el('compare-slider');
+  const selectionLayer = el('selection-layer'), marqueeBox = el('marquee-box');
   const pinBar = el('pin-bar'), pinChips = el('pin-chips'), pinClearBtn = el('pin-clear');
   const pinNoteInput = el('pin-note'), attachBtn = el('attach-btn'), askBtn = el('ask-btn');
   const statusText = el('status-text'), metaText = el('meta-text');
@@ -153,6 +164,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
     gallerySnapshot: null, renderedGallerySnapshotId: 0, galleryLazyEpoch: 0,
     renderSeq: 0, rendering: false, toolResultReceived: false, sizeReportingReady: false,
     imageDecodeSeq: 0, imageDecodePending: false, pendingSrc: null, lastCommittedSrc: null,
+    previousPreviewId: null, previousSrc: null, compareMode: false, comparePercent: 50,
   };
 
   let nextRequestId = 1, nextGallerySnapshotId = 1, lastReportedWidth = 0, lastReportedHeight = 0, resizeRaf = 0, initialResultTimer = 0;
@@ -529,9 +541,20 @@ const _widgetPreviewViewerBodyAndCoreScript =
     state.imageDecodePending = false;
     state.pendingSrc = null;
     if (!state.imageBase64 || isGalleryMode()) return;
+    if (state.lastCommittedSrc &&
+        state.lastCommittedSrc !== nextSrc &&
+        state.previewId &&
+        state.previewId !== ALL_PREVIEWS_ID) {
+      state.previousPreviewId = state.previewId;
+      state.previousSrc = state.lastCommittedSrc;
+    } else if (state.previousPreviewId !== state.previewId) {
+      state.previousPreviewId = null;
+      state.previousSrc = null;
+    }
     applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
     previewImg.src = nextSrc;
     state.lastCommittedSrc = nextSrc;
+    syncCompareUI();
     renderSelectionOverlaysForTarget(selectionLayer, state.previewId);
     state.sizeReportingReady = true;
     reportSizeChanged();
@@ -802,6 +825,8 @@ const _widgetPreviewViewerBodyAndCoreScript =
     loadingBadge.hidden = !state.rendering;
     const galleryMode = isGalleryMode();
     stageEl.classList.toggle('gallery-mode', galleryMode);
+    syncCopyIdUI();
+    syncCompareUI();
 
     if (galleryMode) {
       state.pendingSrc = null;

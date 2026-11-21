@@ -94,6 +94,8 @@ const _imageBase64Key = 'imageBase64';
 const _imageDeferredKey = 'imageDeferred';
 const _isGalleryKey = 'isGallery';
 const _kindKey = 'kind';
+const _largeTextVariant = 'large_text';
+const _largeTextScaleFactor = 2.0;
 const _layoutPhase = 'layout';
 const _lenientUtf8Decoder = Utf8Decoder(allowMalformed: true);
 const _listFlag = '--list';
@@ -104,6 +106,7 @@ const _liveSegment = 'live';
 const _machineFlag = '--machine';
 const _maxCollectedLogLines = 500;
 const _maxInlineGalleryImageChars = 650_000;
+const _maxPumpMs = 2_000;
 const _mcpAppMimeType = 'text/html;profile=mcp-app';
 const _minimumFlutterVersion = 'Flutter >= 3.50';
 const _minRemainingGalleryImageBudget = 8_192;
@@ -140,8 +143,11 @@ const _timeoutMsKey = 'timeoutMs';
 const _toolingDaemonCommand = 'tooling-daemon';
 const _totalCountKey = 'totalCount';
 const _uiMetaKey = 'ui';
+const _unchangedFromPreviousKey = 'unchangedFromPrevious';
 const _uriKey = 'uri';
 const _urlKey = 'url';
+const _variantKey = 'variant';
+const _variantsKey = 'variants';
 const _webPreviewUriKey = 'webPreviewUri';
 const _widgetPreviewCommand = 'widget-preview';
 const _widgetPreviewDirectoryName = '.widget_preview';
@@ -172,6 +178,7 @@ base mixin WidgetPreviewSupport
   final _selectionSnapshotsByRootKey =
       <String, _StoredPreviewSelectionSnapshot>{};
   final _startingAttempts = <String, _StartingHeadlessAttempt>{};
+  final _previousImageSignatures = <String, (int length, int hash)>{};
   String? _lastSelectionRootKey;
   _StoredPreviewSelectionSnapshot? _unscopedSelectionSnapshot;
   bool _isShuttingDown = false;
@@ -367,6 +374,21 @@ base mixin WidgetPreviewSupport
           description:
               'Whether to sync and hot-reload on-disk `.dart` edits before '
               'rendering. Defaults to true.',
+        ),
+        ParameterNames.pumpMs: Schema.int(
+          description:
+              'Optional settle delay in milliseconds (0-2000) before '
+              'capturing, useful for FutureBuilder or animations.',
+          minimum: 0,
+          maximum: _maxPumpMs,
+        ),
+        ParameterNames.variants: Schema.list(
+          description:
+              'Optional appearance/accessibility variants to capture in one '
+              'call ("light", "dark", "large_text").',
+          items: Schema.string(
+            enumValues: [_brightnessLight, _brightnessDark, _largeTextVariant],
+          ),
         ),
       },
       required: [ParameterNames.root],
@@ -657,6 +679,7 @@ base mixin WidgetPreviewSupport
     }
 
     final rootKey = _rootCacheKey(normalizedRoot);
+    _previousImageSignatures.removeWhere((k, _) => k.startsWith('$rootKey|'));
     _selectionSnapshotsByRootKey.remove(rootKey);
     if (_lastSelectionRootKey == rootKey) {
       _lastSelectionRootKey = null;
@@ -719,6 +742,7 @@ base mixin WidgetPreviewSupport
   @override
   Future<void> shutdown() async {
     _isShuttingDown = true;
+    _previousImageSignatures.clear();
     _selectionSnapshotsByRootKey.clear();
     _unscopedSelectionSnapshot = null;
     _lastSelectionRootKey = null;

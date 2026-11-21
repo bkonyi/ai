@@ -39,6 +39,27 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
         ?.toDouble();
     final includeImage = args[ParameterNames.includeImage] as bool? ?? true;
     final sync = args[ParameterNames.sync] as bool? ?? true;
+    final rawPumpMs = (args[ParameterNames.pumpMs] as num?)?.toInt();
+    final pumpMs = rawPumpMs?.clamp(0, _maxPumpMs);
+    final variants = switch (args[ParameterNames.variants]) {
+      final List<Object?> rawList => [
+        for (final item in rawList)
+          if (item is String && item.isNotEmpty) item,
+      ],
+      _ => const <String>[],
+    };
+    if (isGallery && variants.isNotEmpty) {
+      return CallToolResult(
+        isError: true,
+        content: [
+          Content.text(
+            text:
+                'Parameter "${ParameterNames.variants}" is not supported '
+                'when rendering all previews in gallery mode.',
+          ),
+        ],
+      )..failureReason = CallToolFailureReason.argumentError;
+    }
 
     return _executeWithSessionRecovery(
       activeRootCount: activeRootCount,
@@ -106,6 +127,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             height: height,
             includeImage: includeImage,
             normalizedRoot: normalizedRoot,
+            pumpMs: pumpMs,
             rootUri: rootUri,
             session: session,
             sync: sync,
@@ -116,43 +138,126 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
 
         await _ensureScaffoldReady(session, sync: sync);
 
-        final captureResponse = await _callScaffoldService(
-          session,
-          _capturePreviewMethod,
-          params: {
-            ParameterNames.previewId: targetPreviewId,
-            ParameterNames.width: ?width,
-            ParameterNames.height: ?height,
-            _pixelRatioKey: ?devicePixelRatio,
-            ParameterNames.brightness: ?brightness,
-            ParameterNames.textScaleFactor: ?textScaleFactor,
-            ParameterNames.includeImage: includeImage,
-          },
-        );
+        final captureVariants = variants.isEmpty
+            ? const <String?>[null]
+            : variants;
+        final isMultiVariant = variants.isNotEmpty;
+        final variantResults = <Map<String, Object?>>[];
+        final allDiagnostics = <Map<String, Object?>>[];
+        final images = <Content>[];
+        var resolvedPreviewId = targetPreviewId;
+        String? name;
+        double? renderedWidth;
+        double? renderedHeight;
+        double? pixelRatio;
+        var resolvedBrightness = brightness;
+        var resolvedTextScaleFactor = textScaleFactor;
+        String? singleImageBase64;
+        bool? unchangedFromPrevious;
+        var hasErrors = false;
+
+        for (final variant in captureVariants) {
+          final variantBrightness = switch (variant) {
+            _brightnessLight => _brightnessLight,
+            _brightnessDark => _brightnessDark,
+            _ => brightness,
+          };
+          final variantTextScale = switch (variant) {
+            _largeTextVariant => _largeTextScaleFactor,
+            _ => textScaleFactor,
+          };
+          final captureResponse = await _callScaffoldService(
+            session,
+            _capturePreviewMethod,
+            params: {
+              ParameterNames.previewId: targetPreviewId,
+              ParameterNames.width: ?width,
+              ParameterNames.height: ?height,
+              _pixelRatioKey: ?devicePixelRatio,
+              ParameterNames.brightness: ?variantBrightness,
+              ParameterNames.textScaleFactor: ?variantTextScale,
+              ParameterNames.includeImage: includeImage,
+              ParameterNames.pumpMs: ?pumpMs,
+            },
+          );
+          final result = captureResponse.result;
+          resolvedPreviewId =
+              (result[ParameterNames.previewId] as String?) ??
+              resolvedPreviewId;
+          name ??= result[ParameterNames.name] as String?;
+          final entryWidth = (result[_renderedWidthKey] as num?)?.toDouble();
+          final entryHeight = (result[_renderedHeightKey] as num?)?.toDouble();
+          renderedWidth ??= entryWidth;
+          renderedHeight ??= entryHeight;
+          pixelRatio ??= (result[_pixelRatioKey] as num?)?.toDouble();
+          final entryBrightness =
+              (result[ParameterNames.brightness] as String?) ??
+              variantBrightness;
+          final entryTextScale =
+              (result[ParameterNames.textScaleFactor] as num?)?.toDouble() ??
+              variantTextScale;
+          if (!isMultiVariant) {
+            resolvedBrightness = entryBrightness;
+            resolvedTextScaleFactor = entryTextScale;
+          }
+
+          final rawDiagnostics = _extractMapList(result[_diagnosticsKey]);
+          final entryDiagnostics = variant == null
+              ? rawDiagnostics
+              : [
+                  for (final diagnostic in rawDiagnostics)
+                    {
+                      ...diagnostic,
+                      _variantKey: variant,
+                      _summaryKey:
+                          '[$variant] '
+                          '${diagnostic[_summaryKey] ?? //
+                              jsonEncode(diagnostic)}',
+                    },
+                ];
+          final entryHasErrors =
+              (result[_hasErrorsKey] as bool?) ??
+              _diagnosticsHaveErrors(entryDiagnostics);
+          if (entryHasErrors) hasErrors = true;
+          allDiagnostics.addAll(entryDiagnostics);
+
+          final cleanBase64 = _stripDataUriPrefix(
+            result[_imageBase64Key] as String?,
+          );
+          final resolvedImage =
+              includeImage && cleanBase64 != null && cleanBase64.isNotEmpty
+              ? cleanBase64
+              : null;
+          if (resolvedImage != null) {
+            images.add(
+              Content.image(data: resolvedImage, mimeType: _pngMimeType),
+            );
+            if (!isMultiVariant) {
+              singleImageBase64 = resolvedImage;
+              unchangedFromPrevious = _recordAndCheckUnchangedImage(
+                key:
+                    '${_rootCacheKey(normalizedRoot)}|$resolvedPreviewId|'
+                    '${entryBrightness ?? ''}|${entryTextScale ?? ''}|'
+                    '${width ?? ''}|${height ?? ''}',
+                imageBase64: resolvedImage,
+              );
+            }
+          }
+          if (variant != null) {
+            variantResults.add({
+              _variantKey: variant,
+              ParameterNames.brightness: ?entryBrightness,
+              ParameterNames.textScaleFactor: ?entryTextScale,
+              _renderedWidthKey: ?entryWidth,
+              _renderedHeightKey: ?entryHeight,
+              _imageBase64Key: ?resolvedImage,
+              _hasErrorsKey: entryHasErrors,
+              _diagnosticsKey: entryDiagnostics,
+            });
+          }
+        }
         await _tryPopulateWebPreviewUri(session, rpcTimeout: rpcTimeout);
 
-        final result = captureResponse.result;
-        final resolvedPreviewId =
-            (result[ParameterNames.previewId] as String?) ?? targetPreviewId;
-        final name = result[ParameterNames.name] as String?;
-        final renderedWidth = (result[_renderedWidthKey] as num?)?.toDouble();
-        final renderedHeight = (result[_renderedHeightKey] as num?)?.toDouble();
-        final pixelRatio = (result[_pixelRatioKey] as num?)?.toDouble();
-        final resolvedBrightness =
-            (result[ParameterNames.brightness] as String?) ?? brightness;
-        final resolvedTextScaleFactor =
-            (result[ParameterNames.textScaleFactor] as num?)?.toDouble() ??
-            textScaleFactor;
-        final rawImageBase64 = result[_imageBase64Key] as String?;
-        final cleanBase64 = _stripDataUriPrefix(rawImageBase64);
-        final resolvedImageBase64 =
-            includeImage && cleanBase64 != null && cleanBase64.isNotEmpty
-            ? cleanBase64
-            : null;
-        final diagnostics = _extractMapList(result[_diagnosticsKey]);
-        final hasErrors =
-            (result[_hasErrorsKey] as bool?) ??
-            _diagnosticsHaveErrors(diagnostics);
         final livePreviewUrl = _buildLivePreviewUrl(
           brightness: resolvedBrightness,
           height: height,
@@ -161,25 +266,22 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
           webPreviewUri: session.webPreviewUri,
           width: width,
         );
-
         final summaryText = _formatCaptureSummaryText(
-          diagnostics: diagnostics,
+          diagnostics: allDiagnostics,
           hasErrors: hasErrors,
           name: name,
           pixelRatio: pixelRatio,
           previewId: resolvedPreviewId,
           renderedHeight: renderedHeight,
           renderedWidth: renderedWidth,
+          unchangedFromPrevious: unchangedFromPrevious,
         );
 
-        final content = <Content>[
-          Content.text(text: summaryText),
-          if (resolvedImageBase64 != null)
-            Content.image(data: resolvedImageBase64, mimeType: _pngMimeType),
-        ];
-
         final toolResult = CallToolResult(
-          content: content,
+          content: [
+            Content.text(text: summaryText),
+            ...images,
+          ],
           isError: hasErrors,
           structuredContent: {
             ParameterNames.root: rootUri,
@@ -188,11 +290,15 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             _renderedWidthKey: ?renderedWidth,
             _renderedHeightKey: ?renderedHeight,
             _pixelRatioKey: ?pixelRatio,
-            ParameterNames.brightness: ?resolvedBrightness,
-            ParameterNames.textScaleFactor: ?resolvedTextScaleFactor,
-            _imageBase64Key: ?resolvedImageBase64,
+            if (!isMultiVariant) ...{
+              ParameterNames.brightness: ?resolvedBrightness,
+              ParameterNames.textScaleFactor: ?resolvedTextScaleFactor,
+              _imageBase64Key: ?singleImageBase64,
+              _unchangedFromPreviousKey: ?unchangedFromPrevious,
+            },
             _hasErrorsKey: hasErrors,
-            _diagnosticsKey: diagnostics,
+            _diagnosticsKey: allDiagnostics,
+            if (isMultiVariant) _variantsKey: variantResults,
             _webPreviewUriKey: ?session.webPreviewUri,
             _livePreviewUrlKey: ?livePreviewUrl,
           },
@@ -205,12 +311,23 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
     );
   }
 
+  bool _recordAndCheckUnchangedImage({
+    required String imageBase64,
+    required String key,
+  }) {
+    final nextSig = (imageBase64.length, imageBase64.hashCode);
+    final prevSig = _previousImageSignatures[key];
+    _previousImageSignatures[key] = nextSig;
+    return prevSig == nextSig;
+  }
+
   Future<CallToolResult> _renderWidgetPreviewGallery({
     required String? brightness,
     required double? devicePixelRatio,
     required double? height,
     required bool includeImage,
     required String normalizedRoot,
+    required int? pumpMs,
     required String rootUri,
     required _ResolvedPreviewSession session,
     required bool sync,
@@ -325,6 +442,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             ParameterNames.brightness: ?brightness,
             ParameterNames.textScaleFactor: ?textScaleFactor,
             ParameterNames.includeImage: shouldRequestImage,
+            ParameterNames.pumpMs: ?pumpMs,
           },
         );
         final result = captureResponse.result;

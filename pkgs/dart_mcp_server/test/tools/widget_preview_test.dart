@@ -459,6 +459,7 @@ Found 2 Dart Tooling Daemon instance(s):
           'brightness': 'dark',
           'textScaleFactor': 1.25,
           'imageBase64': _samplePngBase64,
+          'unchangedFromPrevious': false,
           'hasErrors': false,
           'diagnostics': <Map<String, Object?>>[],
           'webPreviewUri': 'http://localhost:54321',
@@ -574,6 +575,7 @@ Found 2 Dart Tooling Daemon instance(s):
         'renderedHeight': 120.0,
         'pixelRatio': 1.0,
         'imageBase64': _samplePngBase64,
+        'unchangedFromPrevious': false,
         'hasErrors': true,
         'diagnostics': [overflowDiagnostic],
         'webPreviewUri': 'http://localhost:54321',
@@ -2509,6 +2511,7 @@ Found 2 Dart Tooling Daemon instance(s):
           'renderedHeight': 100.0,
           'pixelRatio': 1.0,
           'imageBase64': _samplePngBase64,
+          'unchangedFromPrevious': false,
           'hasErrors': false,
           'diagnostics': <Map<String, Object?>>[],
         },
@@ -3283,6 +3286,7 @@ Found 2 Dart Tooling Daemon instance(s):
           'renderedHeight': 100.0,
           'pixelRatio': 1.0,
           'imageBase64': _samplePngBase64,
+          'unchangedFromPrevious': false,
           'hasErrors': false,
           'diagnostics': <Map<String, Object?>>[],
         },
@@ -3527,6 +3531,7 @@ Found 2 Dart Tooling Daemon instance(s):
           'renderedHeight': 100.0,
           'pixelRatio': 1.0,
           'imageBase64': _samplePngBase64,
+          'unchangedFromPrevious': false,
           'hasErrors': false,
           'diagnostics': <Map<String, Object?>>[],
         },
@@ -3563,6 +3568,7 @@ Found 2 Dart Tooling Daemon instance(s):
           'renderedHeight': 100.0,
           'pixelRatio': 1.0,
           'imageBase64': _samplePngBase64,
+          'unchangedFromPrevious': false,
           'hasErrors': false,
           'diagnostics': <Map<String, Object?>>[],
         },
@@ -5469,6 +5475,7 @@ resolution: workspace
           'renderedHeight': 100.0,
           'pixelRatio': 1.0,
           'imageBase64': _samplePngBase64,
+          'unchangedFromPrevious': false,
           'hasErrors': false,
           'diagnostics': <Map<String, Object?>>[],
         },
@@ -5858,6 +5865,7 @@ resolution: workspace
           'renderedHeight': 100.0,
           'pixelRatio': 1.0,
           'imageBase64': _samplePngBase64,
+          'unchangedFromPrevious': false,
           'hasErrors': false,
           'diagnostics': <Map<String, Object?>>[],
         },
@@ -5978,6 +5986,126 @@ resolution: workspace
     test('server instructions mention widget preview tools', () {
       expect(server.instructions, contains(ToolNames.listWidgetPreviews.name));
       expect(server.instructions, contains(ToolNames.renderWidgetPreview.name));
+    });
+
+    test('render_widget_preview supports pumpMs, variants, warning severity, '
+        'unchangedFromPrevious, and gallery variants rejection', () async {
+      final galleryVariantsResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.variants: ['light', 'dark'],
+          },
+        ),
+      );
+      expect(galleryVariantsResult.isError, isTrue);
+
+      final dtdBroker = await _FakeDtdBroker.start();
+      addTearDown(dtdBroker.close);
+
+      final capturedParams = <Map<String, Object?>>[];
+      var returnWarningOnly = true;
+      dtdBroker.registerPreviewSession(
+        previewService: 'widget-preview-variants',
+        scaffoldService: 'PreviewScaffold-variants',
+        projectRoot: _projectPath,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'reloaded': true,
+          'fullRestart': false,
+          'compileSuccess': true,
+          'compileError': null,
+          'errorPreviewCount': 0,
+        },
+        onCapturePreview: (params) {
+          capturedParams.add(params);
+          return {
+            'type': 'CapturePreviewResponse',
+            'previewId': 'package:my_app/card.dart::cardPreview',
+            'name': 'Card',
+            'renderedWidth': 320.0,
+            'renderedHeight': 200.0,
+            'pixelRatio': 1.0,
+            'brightness': params['brightness'] ?? 'light',
+            'textScaleFactor': params['textScaleFactor'] ?? 1.0,
+            'imageBase64': _samplePngBase64,
+            'hasErrors': false,
+            'diagnostics': returnWarningOnly
+                ? [
+                    {
+                      'phase': 'layout',
+                      'kind': 'text_truncated',
+                      'severity': 'warning',
+                      'summary': 'Text exceeded maxLines.',
+                    },
+                  ]
+                : <Map<String, Object?>>[],
+          };
+        },
+      );
+      await client.callTool(
+        CallToolRequest(
+          name: DartToolingDaemonSupport.dtdTool.name,
+          arguments: {
+            ParameterNames.command: DtdCommand.connect,
+            ParameterNames.uri: dtdBroker.uri.toString(),
+          },
+        ),
+      );
+
+      final variantResult = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+            ParameterNames.pumpMs: 250,
+            ParameterNames.variants: ['light', 'dark', 'large_text'],
+          },
+        ),
+      );
+      expect(
+        variantResult.isError,
+        isNot(true),
+        reason: '${variantResult.content}',
+      );
+      expect(capturedParams, hasLength(3));
+      expect(capturedParams[0]['pumpMs'], 250);
+      expect(capturedParams[1]['brightness'], 'dark');
+      expect(capturedParams[2]['textScaleFactor'], 2.0);
+      expect(variantResult.content, hasLength(4));
+      expect(
+        variantResult.content.where((c) => c.type == ImageContent.expectedType),
+        hasLength(3),
+      );
+      expect(
+        (variantResult.content.first as TextContent).text,
+        contains('warning(s)'),
+      );
+      expect(variantResult.structuredContent?['variants'], hasLength(3));
+
+      returnWarningOnly = false;
+      final firstSingle = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+          },
+        ),
+      );
+      expect(firstSingle.structuredContent?['unchangedFromPrevious'], isFalse);
+      final secondSingle = await client.callTool(
+        CallToolRequest(
+          name: ToolNames.renderWidgetPreview.name,
+          arguments: {
+            ParameterNames.root: projectRoot.uri,
+            ParameterNames.previewId: 'package:my_app/card.dart::cardPreview',
+          },
+        ),
+      );
+      expect(secondSingle.structuredContent?['unchangedFromPrevious'], isTrue);
     });
   });
 }

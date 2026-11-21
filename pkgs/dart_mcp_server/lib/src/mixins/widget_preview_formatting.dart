@@ -242,6 +242,7 @@ String _formatCaptureSummaryText({
   required String previewId,
   required double? renderedHeight,
   required double? renderedWidth,
+  bool? unchangedFromPrevious,
 }) {
   final nameSuffix = name != null && name.isNotEmpty ? ' ($name)' : '';
   final statusText = hasErrors
@@ -255,6 +256,7 @@ String _formatCaptureSummaryText({
       'Size: ${renderedWidth}x$renderedHeight'
           '${pixelRatio != null ? ' @ ${pixelRatio}x' : ''}',
     'Status: $statusText',
+    if (unchangedFromPrevious == true) 'Visual: unchanged from previous render',
     if (diagnostics.isNotEmpty) ...[
       'Diagnostics:',
       for (final diagnostic in diagnostics)

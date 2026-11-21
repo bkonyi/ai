@@ -31,6 +31,7 @@ extension ParameterNames on Never {
   static const previewId = 'previewId';
   static const projectRoot = 'projectRoot';
   static const projectType = 'projectType';
+  static const pumpMs = 'pumpMs';
   static const query = 'query';
   static const root = 'root';
   static const roots = 'roots';
@@ -43,6 +44,7 @@ extension ParameterNames on Never {
   static const uri = 'uri';
   static const uris = 'uris';
   static const userJourney = 'user_journey';
+  static const variants = 'variants';
   static const webLaunchUri = 'webLaunchUri';
   static const width = 'width';
 }

@@ -429,6 +429,7 @@ const widgetPreviewViewerScriptTail = r'''
     const seq = ++state.renderSeq;
     if (isGalleryMode() || sync) state.galleryLazyEpoch++;
     state.rendering = true;
+    state.syncing = Boolean(sync);
     syncControlsFromState();
     renderStage();
     setStatus(sync ? 'Syncing and reloading previews...' : (isGalleryMode() ? 'Rendering all previews...' : 'Rendering preview...'));
@@ -438,10 +439,12 @@ const widgetPreviewViewerScriptTail = r'''
       const result = await sendRequest('tools/call', {name: 'render_widget_preview', arguments: args});
       if (seq !== state.renderSeq) return;
       state.rendering = false;
+      state.syncing = false;
       applyToolResult(result);
     } catch (err) {
       if (seq !== state.renderSeq) return;
       state.rendering = false;
+      state.syncing = false;
       syncControlsFromState();
       renderStage();
       setStatus('Render failed: ' + (err?.message || String(err)), true);
@@ -626,7 +629,6 @@ const widgetPreviewViewerScriptTail = r'''
 
   syncBtn.addEventListener('click', async () => {
     clearSelections({notifyHost: true});
-    state.gallerySnapshot = null;
     if (state.root) state.loadedPreviewsForRoot = null;
     await rerenderPreview({sync: true});
     if (state.root && !state.rendering && state.loadedPreviewsForRoot !== normalizeFileRootUri(state.root)) {
@@ -836,6 +838,7 @@ const widgetPreviewViewerScriptTail = r'''
         state.galleryLazyEpoch++;
         state.sizeReportingReady = true;
         state.rendering = false;
+        state.syncing = false;
         syncControlsFromState();
         renderStage();
         setStatus(msg.params?.reason ? 'Preview cancelled: ' + msg.params.reason : 'Preview cancelled.', true);
@@ -892,6 +895,7 @@ const widgetPreviewViewerScriptTail = r'''
     }
   }
 
+  let activeCurtainPointerId = null;
   function syncCompareUI() {
     const prevSrc = !isGalleryMode() &&
       state.previewId &&
@@ -907,19 +911,100 @@ const widgetPreviewViewerScriptTail = r'''
     const active = hasPrev && state.compareMode;
     compareBtn.classList.toggle('active', active);
     compareBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    stageCanvas.classList.toggle('compare-active', active);
     compareBar.hidden = !active;
+    comparePaneBefore.hidden = !active;
     previewImgBefore.hidden = !active;
+    compareLabelAfter.hidden = !active;
     compareCurtain.hidden = !active;
     if (active) {
       if (previewImgBefore.getAttribute('src') !== prevSrc) previewImgBefore.src = prevSrc;
-      const pct = Math.max(0, Math.min(100, Number(state.comparePercent) || 50));
-      previewImgBefore.style.clipPath = 'inset(0 ' + (100 - pct) + '% 0 0)';
+      const afterW = state.lastCommittedWidth || 0, afterH = state.lastCommittedHeight || 0;
+      const prevW = state.previousWidth || afterW, prevH = state.previousHeight || afterH;
+      const compW = Math.max(afterW, prevW), compH = Math.max(afterH, prevH);
+      if (compW > 0 && compH > 0) {
+        const dims = applyImageWrapDimensions(compW, compH);
+        if (dims && state.zoom === null) {
+          stageCanvas.style.height = 'auto';
+          stageCanvas.style.aspectRatio = dims.w + ' / ' + dims.h;
+        } else {
+          stageCanvas.style.removeProperty('height');
+          stageCanvas.style.removeProperty('aspect-ratio');
+        }
+        previewImgBefore.style.width = (prevW / compW) * 100 + '%';
+        previewImgBefore.style.height = (prevH / compH) * 100 + '%';
+        const afterWidthPct = (afterW / compW) * 100 + '%';
+        const afterHeightPct = (afterH / compH) * 100 + '%';
+        previewImg.style.width = afterWidthPct;
+        previewImg.style.height = afterHeightPct;
+        previewImg.style.maxWidth = 'none';
+        previewImg.style.maxHeight = 'none';
+        previewImg.style.removeProperty('aspect-ratio');
+        selectionLayer.style.right = 'auto';
+        selectionLayer.style.bottom = 'auto';
+        selectionLayer.style.width = afterWidthPct;
+        selectionLayer.style.height = afterHeightPct;
+      }
+      const pct = Math.round(Math.max(0, Math.min(100, state.comparePercent)) * 100) / 100;
+      const rightInset = Math.round((100 - pct) * 100) / 100;
+      comparePaneBefore.style.clipPath = 'inset(0 ' + rightInset + '% 0 0)';
+      comparePaneAfter.style.clipPath = 'inset(0 0 0 ' + pct + '%)';
       compareCurtain.style.left = pct + '%';
       compareSlider.value = String(pct);
     } else {
+      activeCurtainPointerId = null;
+      stageCanvas.style.removeProperty('height');
+      stageCanvas.style.removeProperty('aspect-ratio');
+      comparePaneBefore.style.removeProperty('clip-path');
+      comparePaneAfter.style.removeProperty('clip-path');
       previewImgBefore.removeAttribute('src');
+      previewImgBefore.style.removeProperty('width');
+      previewImgBefore.style.removeProperty('height');
+      selectionLayer.style.removeProperty('right');
+      selectionLayer.style.removeProperty('bottom');
+      selectionLayer.style.removeProperty('width');
+      selectionLayer.style.removeProperty('height');
+      if (!isGalleryMode() && state.imageBase64) {
+        applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
+      }
     }
   }
+
+  function setComparePercentFromClientX(clientX) {
+    const rect = stageCanvas.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    state.comparePercent = ((clientX - rect.left) / rect.width) * 100;
+    syncCompareUI();
+  }
+
+  compareCurtain.addEventListener('pointerdown', (ev) => {
+    if (!state.compareMode || ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    activeCurtainPointerId = ev.pointerId;
+    setComparePercentFromClientX(ev.clientX);
+  });
+  compareCurtain.addEventListener('mousedown', (ev) => ev.stopPropagation());
+  compareCurtain.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+  });
+  window.addEventListener('pointermove', (ev) => {
+    if (activeCurtainPointerId === null || ev.pointerId !== activeCurtainPointerId) return;
+    if (ev.buttons === 0) {
+      endCurtainDrag(ev);
+      return;
+    }
+    setComparePercentFromClientX(ev.clientX);
+  });
+  function endCurtainDrag(ev) {
+    if (activeCurtainPointerId === null || ev.pointerId !== activeCurtainPointerId) return;
+    activeCurtainPointerId = null;
+    suppressNextStageClick = true;
+    setTimeout(() => { suppressNextStageClick = false; }, 0);
+  }
+  window.addEventListener('pointerup', endCurtainDrag);
+  window.addEventListener('pointercancel', endCurtainDrag);
 
   copyIdBtn.addEventListener('click', () => {
     if (!state.previewId || state.previewId === ALL_PREVIEWS_ID) return;

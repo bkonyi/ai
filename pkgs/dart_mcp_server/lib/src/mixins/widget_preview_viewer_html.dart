@@ -88,9 +88,19 @@ const _widgetPreviewViewerBodyPrefix = r'''
     <div id="gallery-root" class="gallery-root" hidden></div>
     <div id="image-wrap" hidden>
       <div id="stage-canvas" class="stage-canvas">
-        <img id="preview-img-before" class="preview-img-before" alt="Previous widget preview" draggable="false" hidden>
-        <img id="preview-img" alt="Rendered widget preview" draggable="false">
-        <div id="compare-curtain" class="compare-curtain" hidden></div>
+        <div id="compare-pane-before" class="compare-pane compare-pane-before" hidden>
+          <img id="preview-img-before" class="preview-img-before" alt="Previous widget preview" draggable="false" hidden>
+          <span id="compare-label-before" class="compare-corner-label compare-label-before">Before</span>
+        </div>
+        <div id="compare-pane-after" class="compare-pane compare-pane-after">
+          <img id="preview-img" alt="Rendered widget preview" draggable="false">
+          <span id="compare-label-after" class="compare-corner-label compare-label-after" hidden>After</span>
+        </div>
+        <div id="compare-curtain" class="compare-curtain" aria-hidden="true" hidden>
+          <div class="compare-handle">
+            <svg width="12" height="12" viewBox="0 0 12 12"><path d="M4.2 3L1.5 6l2.7 3M7.8 3l2.7 3-2.7 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+        </div>
         <div id="selection-layer" class="selection-layer"></div>
         <div id="marquee-box" class="marquee-box" hidden></div>
       </div>
@@ -146,6 +156,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
   const zoomOutBtn = el('zoom-out-btn'), zoomResetBtn = el('zoom-reset-btn'), zoomInBtn = el('zoom-in-btn');
   const stageEl = el('stage'), loadingBadge = el('loading-badge'), stageMessage = el('stage-message');
   const galleryRoot = el('gallery-root'), imageWrap = el('image-wrap'), stageCanvas = el('stage-canvas');
+  const comparePaneBefore = el('compare-pane-before'), comparePaneAfter = el('compare-pane-after'), compareLabelAfter = el('compare-label-after');
   const previewImgBefore = el('preview-img-before'), previewImg = el('preview-img'), compareCurtain = el('compare-curtain');
   const compareBar = el('compare-bar'), compareSlider = el('compare-slider');
   const selectionLayer = el('selection-layer'), marqueeBox = el('marquee-box');
@@ -162,9 +173,11 @@ const _widgetPreviewViewerBodyAndCoreScript =
     webPreviewUri: null, livePreviewUrl: null,
     selections: [], selectMode: false, contextAttached: false, attaching: false, sending: false,
     gallerySnapshot: null, renderedGallerySnapshotId: 0, galleryLazyEpoch: 0,
-    renderSeq: 0, rendering: false, toolResultReceived: false, sizeReportingReady: false,
-    imageDecodeSeq: 0, imageDecodePending: false, pendingSrc: null, lastCommittedSrc: null,
-    previousPreviewId: null, previousSrc: null, compareMode: false, comparePercent: 50,
+    renderSeq: 0, rendering: false, syncing: false, toolResultReceived: false, sizeReportingReady: false,
+    imageDecodeSeq: 0, imageDecodePending: false, pendingSrc: null,
+    lastCommittedSrc: null, lastCommittedPreviewId: null, lastCommittedWidth: null, lastCommittedHeight: null,
+    previousPreviewId: null, previousSrc: null, previousWidth: null, previousHeight: null,
+    compareMode: false, comparePercent: 50,
   };
 
   let nextRequestId = 1, nextGallerySnapshotId = 1, lastReportedWidth = 0, lastReportedHeight = 0, resizeRaf = 0, initialResultTimer = 0;
@@ -489,27 +502,38 @@ const _widgetPreviewViewerBodyAndCoreScript =
     reportSizeChanged();
   }
 
-  function applyPreviewImageDimensions(width, height) {
+  function applyImageWrapDimensions(width, height) {
     if (typeof width === 'number' && width > 0 && typeof height === 'number' && height > 0) {
       const w = Math.round(width), h = Math.round(height);
-      const ratio = w + ' / ' + h;
-      previewImg.width = w;
-      previewImg.height = h;
-      previewImg.style.aspectRatio = ratio;
-      imageWrap.style.aspectRatio = ratio;
+      imageWrap.style.aspectRatio = w + ' / ' + h;
       if (state.zoom !== null) {
-        const scaledW = Math.max(1, Math.round(w * state.zoom));
-        const scaledH = Math.max(1, Math.round(h * state.zoom));
-        imageWrap.style.width = scaledW + 'px';
-        imageWrap.style.height = scaledH + 'px';
+        imageWrap.style.width = Math.max(1, Math.round(w * state.zoom)) + 'px';
+        imageWrap.style.height = Math.max(1, Math.round(h * state.zoom)) + 'px';
+      } else {
+        const fittedW = Math.max(1, Math.round(w * Math.min(1, MAX_PREVIEW_IMAGE_HEIGHT_PX / h)));
+        imageWrap.style.width = 'min(100%, ' + fittedW + 'px)';
+        imageWrap.style.removeProperty('height');
+      }
+      return {w, h};
+    }
+    imageWrap.style.removeProperty('width');
+    imageWrap.style.removeProperty('height');
+    imageWrap.style.removeProperty('aspect-ratio');
+    return null;
+  }
+
+  function applyPreviewImageDimensions(width, height) {
+    const dims = applyImageWrapDimensions(width, height);
+    if (dims) {
+      previewImg.width = dims.w;
+      previewImg.height = dims.h;
+      previewImg.style.aspectRatio = dims.w + ' / ' + dims.h;
+      if (state.zoom !== null) {
         previewImg.style.width = '100%';
         previewImg.style.height = '100%';
         previewImg.style.maxWidth = 'none';
         previewImg.style.maxHeight = 'none';
       } else {
-        const fittedW = Math.max(1, Math.round(w * Math.min(1, MAX_PREVIEW_IMAGE_HEIGHT_PX / h)));
-        imageWrap.style.width = 'min(100%, ' + fittedW + 'px)';
-        imageWrap.style.removeProperty('height');
         previewImg.style.removeProperty('width');
         previewImg.style.removeProperty('height');
         previewImg.style.removeProperty('max-width');
@@ -523,9 +547,6 @@ const _widgetPreviewViewerBodyAndCoreScript =
       previewImg.style.removeProperty('height');
       previewImg.style.removeProperty('max-width');
       previewImg.style.removeProperty('max-height');
-      imageWrap.style.removeProperty('width');
-      imageWrap.style.removeProperty('height');
-      imageWrap.style.removeProperty('aspect-ratio');
     }
   }
 
@@ -541,19 +562,34 @@ const _widgetPreviewViewerBodyAndCoreScript =
     state.imageDecodePending = false;
     state.pendingSrc = null;
     if (!state.imageBase64 || isGalleryMode()) return;
+    const dpr = state.pixelRatio > 0 ? state.pixelRatio : 1;
+    const nextW = typeof state.renderedWidth === 'number' && state.renderedWidth > 0
+      ? state.renderedWidth
+      : (img.naturalWidth > 0 ? img.naturalWidth / dpr : null);
+    const nextH = typeof state.renderedHeight === 'number' && state.renderedHeight > 0
+      ? state.renderedHeight
+      : (img.naturalHeight > 0 ? img.naturalHeight / dpr : null);
     if (state.lastCommittedSrc &&
         state.lastCommittedSrc !== nextSrc &&
+        state.lastCommittedPreviewId === state.previewId &&
         state.previewId &&
         state.previewId !== ALL_PREVIEWS_ID) {
       state.previousPreviewId = state.previewId;
       state.previousSrc = state.lastCommittedSrc;
+      state.previousWidth = state.lastCommittedWidth;
+      state.previousHeight = state.lastCommittedHeight;
     } else if (state.previousPreviewId !== state.previewId) {
       state.previousPreviewId = null;
       state.previousSrc = null;
+      state.previousWidth = null;
+      state.previousHeight = null;
     }
     applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
     previewImg.src = nextSrc;
     state.lastCommittedSrc = nextSrc;
+    state.lastCommittedPreviewId = state.previewId;
+    state.lastCommittedWidth = nextW;
+    state.lastCommittedHeight = nextH;
     syncCompareUI();
     renderSelectionOverlaysForTarget(selectionLayer, state.previewId);
     state.sizeReportingReady = true;
@@ -822,17 +858,18 @@ const _widgetPreviewViewerBodyAndCoreScript =
   }
 
   function renderStage() {
+    loadingBadge.textContent = state.syncing ? 'Syncing...' : 'Rendering...';
     loadingBadge.hidden = !state.rendering;
     const galleryMode = isGalleryMode();
     stageEl.classList.toggle('gallery-mode', galleryMode);
     syncCopyIdUI();
-    syncCompareUI();
 
     if (galleryMode) {
       state.pendingSrc = null;
-      state.lastCommittedSrc = null;
+      state.lastCommittedSrc = state.lastCommittedPreviewId = state.lastCommittedWidth = state.lastCommittedHeight = null;
       previewImg.removeAttribute('src');
       applyPreviewImageDimensions(null, null);
+      syncCompareUI();
       selectionLayer.textContent = '';
       marqueeBox.hidden = true;
       imageWrap.hidden = true;
@@ -892,6 +929,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
         if (state.pendingSrc !== nextSrc) swapPreviewImage(nextSrc);
       } else {
         applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
+        syncCompareUI();
         renderSelectionOverlaysForTarget(selectionLayer, state.previewId);
         state.sizeReportingReady = true;
       }
@@ -899,9 +937,10 @@ const _widgetPreviewViewerBodyAndCoreScript =
       state.imageDecodeSeq++;
       state.imageDecodePending = false;
       state.pendingSrc = null;
-      state.lastCommittedSrc = null;
+      state.lastCommittedSrc = state.lastCommittedPreviewId = state.lastCommittedWidth = state.lastCommittedHeight = null;
       previewImg.removeAttribute('src');
       applyPreviewImageDimensions(null, null);
+      syncCompareUI();
       selectionLayer.textContent = '';
       marqueeBox.hidden = true;
       imageWrap.hidden = true;

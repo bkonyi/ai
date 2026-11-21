@@ -6160,6 +6160,230 @@ payload = {ok: true, copyVisible, compareHiddenInitially, compareVisibleAfterEdi
       expect(result['compareBarVisible'], isTrue);
       expect(result['beforeVisible'], isTrue);
     });
+
+    test(
+      'viewer.html clips disjoint Before/After panes at unified dimensions '
+      'and keeps gallery cards mounted during Sync Reload in headless Chrome',
+      () async {
+        final result = await _runViewerChromeTest(client, '''
+const makeSolidPng = (w, h, color) => {
+  const c = doc.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, w, h);
+  return c.toDataURL('image/png').split(',')[1];
+};
+const png300 = makeSolidPng(300, 100, '#ef4444');
+const png480 = makeSolidPng(480, 100, '#2563eb');
+const png240 = makeSolidPng(240, 100, '#16a34a');
+
+const sendSingle = (w, h, img) => cw.postMessage({
+  jsonrpc: '2.0',
+  method: 'ui/notifications/tool-result',
+  params: {
+    structuredContent: {
+      root: 'file:///project',
+      previewId: 'package:my_app/card.dart::cardPreview',
+      name: 'Card',
+      renderedWidth: w,
+      renderedHeight: h,
+      pixelRatio: 1,
+      imageBase64: img,
+      hasErrors: false,
+      diagnostics: []
+    }
+  }
+}, '*');
+
+// 1. Render 300x100 followed by wider 480x100.
+sendSingle(300, 100, png300);
+await waitForDom(
+  () => !q('#image-wrap').hidden && Math.round(q('#image-wrap').getBoundingClientRect().width) === 300,
+  'first 300x100 render',
+);
+
+sendSingle(480, 100, png480);
+await waitForDom(
+  () => !q('#compare-btn').hidden && Math.round(q('#image-wrap').getBoundingClientRect().width) === 480,
+  'second 480x100 render',
+);
+
+q('#compare-btn').click();
+const normClip = (s) => (s || '').replace(/0px/g, '0');
+const wrapOn = q('#image-wrap').getBoundingClientRect();
+const stageCanvasRect = q('#stage-canvas').getBoundingClientRect();
+const beforeImgRect = q('#preview-img-before').getBoundingClientRect();
+const afterImgRect = q('#preview-img').getBoundingClientRect();
+const beforeClip50 = normClip(q('#compare-pane-before').style.clipPath);
+const afterClip50 = normClip(q('#compare-pane-after').style.clipPath);
+const beforeWidthPct = q('#preview-img-before').style.width;
+const afterWidthPct = q('#preview-img').style.width;
+const alignedTopLeft =
+  Math.abs(beforeImgRect.left - stageCanvasRect.left) < 1 &&
+  Math.abs(afterImgRect.left - stageCanvasRect.left) < 1 &&
+  Math.abs(beforeImgRect.top - stageCanvasRect.top) < 1 &&
+  Math.abs(afterImgRect.top - stageCanvasRect.top) < 1;
+const labelsVisible = !q('#compare-label-before').hidden && !q('#compare-label-after').hidden;
+
+// Dragging #compare-curtain directly on stage updates split without creating selections.
+const curtain = q('#compare-curtain');
+const x75 = stageCanvasRect.left + stageCanvasRect.width * 0.75;
+const yMid = stageCanvasRect.top + stageCanvasRect.height * 0.5;
+curtain.dispatchEvent(new cw.PointerEvent('pointerdown', {
+  bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 7, clientX: stageCanvasRect.left + stageCanvasRect.width * 0.5, clientY: yMid
+}));
+cw.dispatchEvent(new cw.PointerEvent('pointermove', {
+  bubbles: true, cancelable: true, buttons: 1, pointerId: 7, clientX: x75, clientY: yMid
+}));
+cw.dispatchEvent(new cw.PointerEvent('pointerup', {
+  bubbles: true, cancelable: true, pointerId: 7, clientX: x75, clientY: yMid
+}));
+const sliderAfterDrag = Number(q('#compare-slider').value);
+const beforeClip75 = normClip(q('#compare-pane-before').style.clipPath);
+const afterClip75 = normClip(q('#compare-pane-after').style.clipPath);
+const selectionsAfterCurtainDrag = qa('#pin-chips .pin-chip').length;
+
+// Turning Before/After off restores 480x100 without clip-path.
+q('#compare-btn').click();
+const wrapOff = q('#image-wrap').getBoundingClientRect();
+const clipClearedOff =
+  q('#compare-pane-before').style.clipPath === '' &&
+  q('#compare-pane-after').style.clipPath === '' &&
+  q('#preview-img').style.clipPath === '';
+
+// Reset slider to 50% and verify 480x100 -> narrower 240x100 also unifies stage to 480x100.
+q('#compare-slider').value = '50';
+q('#compare-slider').dispatchEvent(new cw.Event('input', {bubbles: true}));
+sendSingle(240, 100, png240);
+await waitForDom(
+  () => Math.round(q('#image-wrap').getBoundingClientRect().width) === 240,
+  'third 240x100 render',
+);
+q('#compare-btn').click();
+const wrapNarrowOn = Math.round(q('#image-wrap').getBoundingClientRect().width);
+const narrowAfterWidthPct = q('#preview-img').style.width;
+const narrowImgRect = q('#preview-img').getBoundingClientRect();
+const narrowStageRect = q('#stage-canvas').getBoundingClientRect();
+q('#stage-canvas').dispatchEvent(new cw.MouseEvent('click', {
+  bubbles: true,
+  cancelable: true,
+  clientX: narrowImgRect.left + narrowImgRect.width * 0.5,
+  clientY: narrowImgRect.top + narrowImgRect.height * 0.5,
+}));
+const pinStagePctInNarrowCompare = Math.round(
+  ((q('.selection-point').getBoundingClientRect().left - narrowStageRect.left) / narrowStageRect.width) * 100,
+);
+q('#compare-btn').click();
+const wrapNarrowOff = Math.round(q('#image-wrap').getBoundingClientRect().width);
+q('#pin-clear').click();
+
+// 2. Gallery Sync Reload keeps .gallery-card elements mounted while in flight.
+cw.postMessage({
+  jsonrpc: '2.0',
+  method: 'ui/notifications/tool-result',
+  params: {
+    structuredContent: {
+      root: 'file:///project',
+      previewId: '*',
+      isGallery: true,
+      totalCount: 2,
+      errorCount: 0,
+      previews: [
+        {id: 'package:my_app/a.dart::p1', name: 'One', renderedWidth: 300, renderedHeight: 100, imageBase64: png300, hasErrors: false, diagnostics: []},
+        {id: 'package:my_app/a.dart::p2', name: 'Two', renderedWidth: 300, renderedHeight: 100, imageBase64: png480, hasErrors: false, diagnostics: []}
+      ]
+    }
+  }
+}, '*');
+await waitForDom(() => qa('.gallery-card').length === 2 && qa('.gallery-thumb-img').length === 2, 'gallery mounted');
+const firstCardBeforeSync = q('.gallery-card');
+pendingRenderResolvers.length = 0;
+
+q('#sync-btn').click();
+await waitForDom(() => pendingRenderResolvers.length === 1, 'sync render request in flight');
+const cardsDuringSync = qa('.gallery-card').length;
+const sameCardNodeDuringSync = q('.gallery-card') === firstCardBeforeSync;
+const galleryVisibleDuringSync = !q('#gallery-root').hidden && q('#stage-message').hidden;
+const badgeDuringSync = !q('#loading-badge').hidden ? q('#loading-badge').textContent : '';
+
+pendingRenderResolvers.shift()({
+  content: [],
+  structuredContent: {
+    root: 'file:///project',
+    previewId: '*',
+    isGallery: true,
+    totalCount: 3,
+    errorCount: 0,
+    previews: [
+      {id: 'package:my_app/a.dart::p1', name: 'One', renderedWidth: 300, renderedHeight: 100, imageBase64: png300, hasErrors: false, diagnostics: []},
+      {id: 'package:my_app/a.dart::p2', name: 'Two', renderedWidth: 300, renderedHeight: 100, imageBase64: png480, hasErrors: false, diagnostics: []},
+      {id: 'package:my_app/a.dart::p3', name: 'Three', renderedWidth: 240, renderedHeight: 100, imageBase64: png240, hasErrors: false, diagnostics: []}
+    ]
+  }
+});
+await waitForDom(() => qa('.gallery-card').length === 3 && q('#loading-badge').hidden, 'synced gallery applied');
+
+payload = {
+  ok: true,
+  wrapOnW: Math.round(wrapOn.width),
+  wrapOnH: Math.round(wrapOn.height),
+  beforeClip50,
+  afterClip50,
+  beforeWidthPct,
+  afterWidthPct,
+  alignedTopLeft,
+  labelsVisible,
+  sliderAfterDrag: Math.round(sliderAfterDrag),
+  beforeClip75,
+  afterClip75,
+  selectionsAfterCurtainDrag,
+  wrapOffW: Math.round(wrapOff.width),
+  wrapOffH: Math.round(wrapOff.height),
+  clipClearedOff,
+  wrapNarrowOn,
+  narrowAfterWidthPct,
+  pinStagePctInNarrowCompare,
+  wrapNarrowOff,
+  cardsDuringSync,
+  sameCardNodeDuringSync,
+  galleryVisibleDuringSync,
+  badgeDuringSync,
+  cardsAfterSync: qa('.gallery-card').length,
+};
+''');
+        if (result == null) {
+          markTestSkipped('No Chrome/Chromium binary found in PATH');
+          return;
+        }
+        expect(result['ok'], isTrue, reason: '${result['error']}');
+        expect(result['wrapOnW'], 480);
+        expect(result['wrapOnH'], closeTo(100, 2));
+        expect(result['beforeClip50'], 'inset(0 50% 0 0)');
+        expect(result['afterClip50'], 'inset(0 0 0 50%)');
+        expect(result['beforeWidthPct'], '62.5%');
+        expect(result['afterWidthPct'], '100%');
+        expect(result['alignedTopLeft'], isTrue);
+        expect(result['labelsVisible'], isTrue);
+        expect(result['sliderAfterDrag'], 75);
+        expect(result['beforeClip75'], 'inset(0 25% 0 0)');
+        expect(result['afterClip75'], 'inset(0 0 0 75%)');
+        expect(result['selectionsAfterCurtainDrag'], 0);
+        expect(result['wrapOffW'], 480);
+        expect(result['wrapOffH'], closeTo(100, 2));
+        expect(result['clipClearedOff'], isTrue);
+        expect(result['wrapNarrowOn'], 480);
+        expect(result['narrowAfterWidthPct'], '50%');
+        expect(result['pinStagePctInNarrowCompare'], 25);
+        expect(result['wrapNarrowOff'], 240);
+        expect(result['cardsDuringSync'], 2);
+        expect(result['sameCardNodeDuringSync'], isTrue);
+        expect(result['galleryVisibleDuringSync'], isTrue);
+        expect(result['badgeDuringSync'], 'Syncing...');
+        expect(result['cardsAfterSync'], 3);
+      },
+    );
   });
 }
 
@@ -6668,11 +6892,11 @@ window.addEventListener('message', (ev) => {
       const pid = msg.params?.arguments?.previewId;
       const isDeferred = pid === 'package:app/deferred.dart::d1' || pid === 'package:app/deferred.dart::d2';
       if (isDeferred) lazyFetchCalls.push(pid);
-      pendingRenderResolvers.push(() => {
+      pendingRenderResolvers.push((customResult) => {
         ev.source.postMessage({
           jsonrpc: '2.0',
           id: msg.id,
-          result: {
+          result: customResult || {
             content: [],
             structuredContent: {
               root: 'file:///project',

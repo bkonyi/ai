@@ -102,7 +102,7 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
             _pendingHeadlessSessions.remove(rootKey);
           }
         });
-    return _wrapHeadlessSession(rootKey, await pendingFuture);
+    return _wrapHeadlessSession(rootKey, await pendingFuture)..coldStart = true;
   }
 
   _ResolvedPreviewSession _wrapHeadlessSession(

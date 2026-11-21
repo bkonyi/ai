@@ -68,12 +68,16 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
           : 'Failed to render widget preview "$targetPreviewId"',
       normalizedRoot: normalizedRoot,
       operation: (session) async {
+        int? syncMs;
         if (sync) {
+          final syncWatch = Stopwatch()..start();
           final syncResponse = await _callPreviewService(
             session,
             _syncPreviewsMethod,
             params: {_timeoutMsKey: _defaultSyncTimeoutMs},
           );
+          syncWatch.stop();
+          syncMs = syncWatch.elapsedMilliseconds;
           if (syncResponse.result[_compileSuccessKey] == false) {
             await _tryPopulateWebPreviewUri(session, rpcTimeout: rpcTimeout);
             final compileError =
@@ -87,36 +91,48 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
               webPreviewUri: session.webPreviewUri,
               width: width,
             );
+            final errorCount =
+                switch (syncResponse.result[_errorPreviewCountKey]) {
+                  final int count => count,
+                  _ => 1,
+                };
             return CallToolResult(
-              isError: true,
-              content: [Content.text(text: compileError)],
-              structuredContent: {
-                ParameterNames.root: rootUri,
-                ParameterNames.previewId: targetPreviewId,
-                if (isGallery) _isGalleryKey: true,
-                ParameterNames.width: ?(isGallery ? width : null),
-                ParameterNames.height: ?(isGallery ? height : null),
-                _pixelRatioKey: ?(isGallery ? devicePixelRatio : null),
-                ParameterNames.brightness: ?brightness,
-                ParameterNames.textScaleFactor: ?textScaleFactor,
-                _compileSuccessKey: false,
-                _compileErrorKey: compileError,
-                if (syncResponse.result[_errorPreviewCountKey]
-                    case final int count)
-                  _errorPreviewCountKey: count,
-                _hasErrorsKey: true,
-                _diagnosticsKey: [
-                  {
-                    _phaseKey: _compilePhase,
-                    _kindKey: _compileErrorKind,
-                    _severityKey: _severityError,
-                    _summaryKey: compileError,
-                  },
-                ],
-                _webPreviewUriKey: ?session.webPreviewUri,
-                _livePreviewUrlKey: ?livePreviewUrl,
-              },
-            )..failureReason = CallToolFailureReason.wrappedServiceIssue;
+                isError: true,
+                content: [Content.text(text: compileError)],
+                structuredContent: {
+                  ParameterNames.root: rootUri,
+                  ParameterNames.previewId: targetPreviewId,
+                  if (isGallery) _isGalleryKey: true,
+                  ParameterNames.width: ?(isGallery ? width : null),
+                  ParameterNames.height: ?(isGallery ? height : null),
+                  _pixelRatioKey: ?(isGallery ? devicePixelRatio : null),
+                  ParameterNames.brightness: ?brightness,
+                  ParameterNames.textScaleFactor: ?textScaleFactor,
+                  _compileSuccessKey: false,
+                  _compileErrorKey: compileError,
+                  if (syncResponse.result[_errorPreviewCountKey]
+                      case final int count)
+                    _errorPreviewCountKey: count,
+                  _hasErrorsKey: true,
+                  _diagnosticsKey: [
+                    {
+                      _phaseKey: _compilePhase,
+                      _kindKey: _compileErrorKind,
+                      _severityKey: _severityError,
+                      _summaryKey: compileError,
+                    },
+                  ],
+                  _webPreviewUriKey: ?session.webPreviewUri,
+                  _livePreviewUrlKey: ?livePreviewUrl,
+                },
+              )
+              ..failureReason = CallToolFailureReason.previewRenderErrors
+              ..customMetrics = WidgetPreviewMetrics(
+                coldStart: session.coldStart,
+                errorCount: errorCount,
+                previewCount: isGallery ? null : 1,
+                syncMs: syncMs,
+              );
           }
         }
 
@@ -131,6 +147,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             rootUri: rootUri,
             session: session,
             sync: sync,
+            syncMs: syncMs,
             textScaleFactor: textScaleFactor,
             width: width,
           );
@@ -138,6 +155,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
 
         await _ensureScaffoldReady(session, sync: sync);
 
+        final captureWatch = Stopwatch()..start();
         final captureVariants = variants.isEmpty
             ? const <String?>[null]
             : variants;
@@ -256,6 +274,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             });
           }
         }
+        captureWatch.stop();
         await _tryPopulateWebPreviewUri(session, rpcTimeout: rpcTimeout);
 
         final livePreviewUrl = _buildLivePreviewUrl(
@@ -277,34 +296,42 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
           unchangedFromPrevious: unchangedFromPrevious,
         );
 
-        final toolResult = CallToolResult(
-          content: [
-            Content.text(text: summaryText),
-            ...images,
-          ],
-          isError: hasErrors,
-          structuredContent: {
-            ParameterNames.root: rootUri,
-            ParameterNames.previewId: resolvedPreviewId,
-            ParameterNames.name: ?name,
-            _renderedWidthKey: ?renderedWidth,
-            _renderedHeightKey: ?renderedHeight,
-            _pixelRatioKey: ?pixelRatio,
-            if (!isMultiVariant) ...{
-              ParameterNames.brightness: ?resolvedBrightness,
-              ParameterNames.textScaleFactor: ?resolvedTextScaleFactor,
-              _imageBase64Key: ?singleImageBase64,
-              _unchangedFromPreviousKey: ?unchangedFromPrevious,
-            },
-            _hasErrorsKey: hasErrors,
-            _diagnosticsKey: allDiagnostics,
-            if (isMultiVariant) _variantsKey: variantResults,
-            _webPreviewUriKey: ?session.webPreviewUri,
-            _livePreviewUrlKey: ?livePreviewUrl,
-          },
-        );
+        final toolResult =
+            CallToolResult(
+                content: [
+                  Content.text(text: summaryText),
+                  ...images,
+                ],
+                isError: hasErrors,
+                structuredContent: {
+                  ParameterNames.root: rootUri,
+                  ParameterNames.previewId: resolvedPreviewId,
+                  ParameterNames.name: ?name,
+                  _renderedWidthKey: ?renderedWidth,
+                  _renderedHeightKey: ?renderedHeight,
+                  _pixelRatioKey: ?pixelRatio,
+                  if (!isMultiVariant) ...{
+                    ParameterNames.brightness: ?resolvedBrightness,
+                    ParameterNames.textScaleFactor: ?resolvedTextScaleFactor,
+                    _imageBase64Key: ?singleImageBase64,
+                    _unchangedFromPreviousKey: ?unchangedFromPrevious,
+                  },
+                  _hasErrorsKey: hasErrors,
+                  _diagnosticsKey: allDiagnostics,
+                  if (isMultiVariant) _variantsKey: variantResults,
+                  _webPreviewUriKey: ?session.webPreviewUri,
+                  _livePreviewUrlKey: ?livePreviewUrl,
+                },
+              )
+              ..customMetrics = WidgetPreviewMetrics(
+                captureMs: captureWatch.elapsedMilliseconds,
+                coldStart: session.coldStart,
+                errorCount: hasErrors ? 1 : 0,
+                previewCount: 1,
+                syncMs: syncMs,
+              );
         if (hasErrors) {
-          toolResult.failureReason = CallToolFailureReason.wrappedServiceIssue;
+          toolResult.failureReason = CallToolFailureReason.previewRenderErrors;
         }
         return toolResult;
       },
@@ -331,9 +358,11 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
     required String rootUri,
     required _ResolvedPreviewSession session,
     required bool sync,
+    required int? syncMs,
     required double? textScaleFactor,
     required double? width,
   }) async {
+    final captureWatch = Stopwatch()..start();
     final listResponse = await _callPreviewService(
       session,
       _listPreviewsMethod,
@@ -542,6 +571,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
       }
     }
 
+    captureWatch.stop();
     await _tryPopulateWebPreviewUri(session, rpcTimeout: rpcTimeout);
     final hasErrors = errorCount > 0;
     final livePreviewUrl = _buildLivePreviewUrl(
@@ -559,28 +589,38 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
       skippedCount: skippedCount,
     );
 
-    final toolResult = CallToolResult(
-      content: [Content.text(text: summaryText)],
-      isError: hasErrors,
-      structuredContent: {
-        ParameterNames.root: rootUri,
-        ParameterNames.previewId: _allPreviewsWildcard,
-        _isGalleryKey: true,
-        _totalCountKey: galleryItems.length,
-        _errorCountKey: errorCount,
-        ParameterNames.width: ?width,
-        ParameterNames.height: ?height,
-        _pixelRatioKey: ?devicePixelRatio,
-        ParameterNames.brightness: ?brightness,
-        ParameterNames.textScaleFactor: ?textScaleFactor,
-        _hasErrorsKey: hasErrors,
-        _previewsKey: galleryItems,
-        _webPreviewUriKey: ?session.webPreviewUri,
-        _livePreviewUrlKey: ?livePreviewUrl,
-      },
-    );
+    final toolResult =
+        CallToolResult(
+            content: [Content.text(text: summaryText)],
+            isError: hasErrors,
+            structuredContent: {
+              ParameterNames.root: rootUri,
+              ParameterNames.previewId: _allPreviewsWildcard,
+              _isGalleryKey: true,
+              _totalCountKey: galleryItems.length,
+              _errorCountKey: errorCount,
+              ParameterNames.width: ?width,
+              ParameterNames.height: ?height,
+              _pixelRatioKey: ?devicePixelRatio,
+              ParameterNames.brightness: ?brightness,
+              ParameterNames.textScaleFactor: ?textScaleFactor,
+              _hasErrorsKey: hasErrors,
+              _previewsKey: galleryItems,
+              _webPreviewUriKey: ?session.webPreviewUri,
+              _livePreviewUrlKey: ?livePreviewUrl,
+            },
+          )
+          ..customMetrics = WidgetPreviewMetrics(
+            captureMs: captureWatch.elapsedMilliseconds,
+            coldStart: session.coldStart,
+            errorCount: errorCount,
+            previewCount: galleryItems.length,
+            syncMs: syncMs,
+          );
     if (hasRpcError) {
       toolResult.failureReason = CallToolFailureReason.wrappedServiceIssue;
+    } else if (hasErrors) {
+      toolResult.failureReason = CallToolFailureReason.previewRenderErrors;
     }
     return toolResult;
   }

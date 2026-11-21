@@ -241,7 +241,7 @@ final class CallToolMetrics extends CustomMetrics {
   };
 }
 
-enum ResourceKind { runtimeErrors }
+enum ResourceKind { runtimeErrors, widgetPreviewViewer, widgetPreviewSelection }
 
 /// Extension which tracks failure reasons for [CallToolResult] objects in an
 /// [Expando].
@@ -277,6 +277,7 @@ enum CallToolFailureReason {
   noSuchCommand,
   nonZeroExitCode,
   mustSpecifyDtdUri,
+  previewRenderErrors,
   processException,
   rpcError,
   timeout,
@@ -293,13 +294,44 @@ extension WithCustomMetrics on CallToolResult {
   set customMetrics(CustomMetrics? value) => _expando[this as Object] = value;
 }
 
+/// Custom metrics attached to widget preview tool calls.
+final class WidgetPreviewMetrics extends CustomMetrics {
+  WidgetPreviewMetrics({
+    this.captureMs,
+    this.coldStart,
+    this.errorCount,
+    this.previewCount,
+    this.syncMs,
+  });
+
+  final int? captureMs;
+  final bool? coldStart;
+  final int? errorCount;
+  final int? previewCount;
+  final int? syncMs;
+
+  @override
+  Map<String, Object> toMap() => {
+    _captureMs: ?captureMs,
+    _coldStart: ?coldStart,
+    _errorCount: ?errorCount,
+    _previewCount: ?previewCount,
+    _syncMs: ?syncMs,
+  };
+}
+
+const _captureMs = 'captureMs';
+const _coldStart = 'coldStart';
 const _elapsedMilliseconds = 'elapsedMilliseconds';
+const _errorCount = 'errorCount';
 const _errorType = 'errorType';
 const _failureReason = 'failureReason';
 const _kind = 'kind';
 const _length = 'length';
 const _name = 'name';
+const _previewCount = 'previewCount';
 const _success = 'success';
+const _syncMs = 'syncMs';
 const _tool = 'tool';
 const _withArguments = 'withArguments';
 const _supportsElicitation = 'supportsElicitation';

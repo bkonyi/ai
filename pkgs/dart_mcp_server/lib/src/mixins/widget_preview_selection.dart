@@ -124,6 +124,7 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
   Future<ReadResourceResult> _readWidgetPreviewSelectionResource(
     ReadResourceRequest request,
   ) async {
+    final watch = Stopwatch()..start();
     final singleKnownRoot = await _tryResolveSingleKnownRootPath();
     final _StoredPreviewSelectionSnapshot? snapshot;
     if (singleKnownRoot != null) {
@@ -144,7 +145,7 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
       ],
     };
 
-    return ReadResourceResult(
+    final result = ReadResourceResult(
       contents: [
         TextResourceContents(
           uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
@@ -162,6 +163,13 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
             ),
       ],
     );
+    watch.stop();
+    _trySendReadResourceAnalytics(
+      kind: ResourceKind.widgetPreviewSelection,
+      length: result.contents.length,
+      elapsedMilliseconds: watch.elapsedMilliseconds,
+    );
+    return result;
   }
 
   Future<({CallToolResult? errorResult, String? normalizedRoot})>

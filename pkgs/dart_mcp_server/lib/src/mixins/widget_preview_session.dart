@@ -796,6 +796,7 @@ final class _ResolvedPreviewSession {
   });
 
   final DartToolingDaemon dtd;
+  bool coldStart = false;
   final String? headlessRootKey;
   final _HeadlessPreviewSession? headlessSession;
   final bool ownsDtdConnection;

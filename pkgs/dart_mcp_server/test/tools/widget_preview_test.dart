@@ -6106,6 +6106,11 @@ resolution: workspace
         ),
       );
       expect(secondSingle.structuredContent?['unchangedFromPrevious'], isTrue);
+
+      final viewerRead = await client.readResource(
+        ReadResourceRequest(uri: WidgetPreviewSupport.widgetPreviewViewerUri),
+      );
+      expect(viewerRead.contents, isNotEmpty);
     });
 
     test('viewer.html supports Before/After curtain slider and Copy ID pill '

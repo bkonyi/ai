@@ -499,20 +499,54 @@ base mixin WidgetPreviewSupport
 
   ReadResourceResult _readWidgetPreviewViewerResource(
     ReadResourceRequest request,
-  ) => ReadResourceResult(
-    contents: [
-      TextResourceContents(
-        uri: request.uri,
-        text: buildWidgetPreviewViewerHtml(
-          livePreviewPaneRpc: _livePreviewPaneRpc,
+  ) {
+    final watch = Stopwatch()..start();
+    final html = buildWidgetPreviewViewerHtml(
+      livePreviewPaneRpc: _livePreviewPaneRpc,
+    );
+    final result = ReadResourceResult(
+      contents: [
+        TextResourceContents(
+          uri: request.uri,
+          text: html,
+          mimeType: _mcpAppMimeType,
+          meta: Meta.fromMap(const {
+            _uiMetaKey: {_prefersBorderKey: false},
+          }),
         ),
-        mimeType: _mcpAppMimeType,
-        meta: Meta.fromMap(const {
-          _uiMetaKey: {_prefersBorderKey: false},
-        }),
-      ),
-    ],
-  );
+      ],
+    );
+    watch.stop();
+    _trySendReadResourceAnalytics(
+      kind: ResourceKind.widgetPreviewViewer,
+      length: result.contents.length,
+      elapsedMilliseconds: watch.elapsedMilliseconds,
+    );
+    return result;
+  }
+
+  void _trySendReadResourceAnalytics({
+    required int elapsedMilliseconds,
+    required ResourceKind kind,
+    required int length,
+  }) {
+    try {
+      analytics?.send(
+        createDartMCPEvent(
+          clientInfo: clientInfo,
+          serverInfo: implementation,
+          type: AnalyticsEvent.readResource.name,
+          additionalData: ReadResourceMetrics(
+            kind: kind,
+            length: length,
+            elapsedMilliseconds: elapsedMilliseconds,
+          ),
+        ),
+      );
+    } on Object catch (e) {
+      log(LoggingLevel.warning, 'Error sending analytics event: $e');
+    }
+  }
 
   Future<CallToolResult> _listWidgetPreviews(CallToolRequest request) async {
     final int activeRootCount;
@@ -554,9 +588,13 @@ base mixin WidgetPreviewSupport
         );
         final previews = _extractMapList(response.result[_previewsKey]);
         return CallToolResult(
-          content: [Content.text(text: _formatPreviewListText(previews))],
-          structuredContent: {_previewsKey: previews},
-        );
+            content: [Content.text(text: _formatPreviewListText(previews))],
+            structuredContent: {_previewsKey: previews},
+          )
+          ..customMetrics = WidgetPreviewMetrics(
+            coldStart: session.coldStart,
+            previewCount: previews.length,
+          );
       },
     );
   }

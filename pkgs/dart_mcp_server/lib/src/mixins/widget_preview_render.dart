@@ -88,6 +88,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
                   {
                     _phaseKey: _compilePhase,
                     _kindKey: _compileErrorKind,
+                    _severityKey: _severityError,
                     _summaryKey: compileError,
                   },
                 ],
@@ -150,7 +151,8 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             : null;
         final diagnostics = _extractMapList(result[_diagnosticsKey]);
         final hasErrors =
-            (result[_hasErrorsKey] as bool?) ?? diagnostics.isNotEmpty;
+            (result[_hasErrorsKey] as bool?) ??
+            _diagnosticsHaveErrors(diagnostics);
         final livePreviewUrl = _buildLivePreviewUrl(
           brightness: resolvedBrightness,
           height: height,
@@ -342,7 +344,8 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             (entry[ParameterNames.textScaleFactor] as num?)?.toDouble();
         final diagnostics = _extractMapList(result[_diagnosticsKey]);
         final itemHasErrors =
-            (result[_hasErrorsKey] as bool?) ?? diagnostics.isNotEmpty;
+            (result[_hasErrorsKey] as bool?) ??
+            _diagnosticsHaveErrors(diagnostics);
         if (itemHasErrors) {
           errorCount++;
         }

@@ -74,6 +74,13 @@ bool _hasBlockingBuildOrLayoutError(List<Map<String, Object?>> diagnostics) =>
       return phase == _buildPhase || phase == _layoutPhase;
     });
 
+bool _diagnosticsHaveErrors(List<Map<String, Object?>> diagnostics) =>
+    diagnostics.any(
+      (diagnostic) =>
+          (diagnostic[_severityKey] as String? ?? _severityError) ==
+          _severityError,
+    );
+
 Map<String, Object?> _buildGalleryErrorItem({
   required String id,
   required String kind,
@@ -160,7 +167,15 @@ String _formatGalleryItemLine(Map<String, Object?> item) {
         '(gallery time budget exceeded; render individually)';
   }
   if (!hasErrors) {
-    return '- `$previewId`$metaSuffix: ok';
+    if (diagnostics.isEmpty) {
+      return '- `$previewId`$metaSuffix: ok';
+    }
+    final firstSummary = diagnostics.first[_summaryKey] as String?;
+    final detail = firstSummary != null && firstSummary.isNotEmpty
+        ? ' - $firstSummary'
+        : '';
+    return '- `$previewId`$metaSuffix: ok '
+        '(${diagnostics.length} warning(s))$detail';
   }
   final firstSummary = diagnostics.isNotEmpty
       ? diagnostics.first[_summaryKey] as String?
@@ -174,7 +189,16 @@ String _formatGalleryItemLine(Map<String, Object?> item) {
 
 String _formatPreviewListText(List<Map<String, Object?>> previews) {
   if (previews.isEmpty) {
-    return 'No widget previews found.';
+    return '''
+No widget previews found.
+Add a top-level public `@Preview` function to any Dart file under `lib/`:
+
+```dart
+import 'package:flutter/widget_previews.dart';
+
+@Preview(name: 'My Widget')
+Widget previewMyWidget() => const MyWidget();
+```''';
   }
   final lines = <String>[
     'Found ${previews.length} widget '
@@ -220,19 +244,25 @@ String _formatCaptureSummaryText({
   required double? renderedWidth,
 }) {
   final nameSuffix = name != null && name.isNotEmpty ? ' ($name)' : '';
+  final statusText = hasErrors
+      ? 'error (${diagnostics.length} diagnostic(s))'
+      : diagnostics.isNotEmpty
+      ? 'ok (${diagnostics.length} warning(s))'
+      : 'ok';
   final lines = <String>[
     'Preview: `$previewId`$nameSuffix',
     if (renderedWidth != null && renderedHeight != null)
       'Size: ${renderedWidth}x$renderedHeight'
           '${pixelRatio != null ? ' @ ${pixelRatio}x' : ''}',
-    'Status: '
-        '${hasErrors ? 'error (${diagnostics.length} diagnostic(s))' : 'ok'}',
+    'Status: $statusText',
     if (diagnostics.isNotEmpty) ...[
       'Diagnostics:',
       for (final diagnostic in diagnostics)
         '- [${diagnostic[_phaseKey] ?? 'unknown'}/'
-            '${diagnostic[_kindKey] ?? 'unknown'}] '
-            '${diagnostic[_summaryKey] ?? jsonEncode(diagnostic)}',
+            '${diagnostic[_kindKey] ?? 'unknown'}'
+            '${diagnostic[_severityKey] == _severityWarning ? ' (warning)' //
+                  : ''}'
+            '] ${diagnostic[_summaryKey] ?? jsonEncode(diagnostic)}',
       jsonEncode(diagnostics),
     ],
   ];

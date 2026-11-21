@@ -286,7 +286,11 @@ Found 2 Dart Tooling Daemon instance(s):
       expect(result.isError, isNot(true));
       expect(
         (result.content.single as TextContent).text,
-        'No widget previews found.',
+        startsWith('No widget previews found.'),
+      );
+      expect(
+        (result.content.single as TextContent).text,
+        contains('@Preview(name:'),
       );
       expect(result.structuredContent, {'previews': <Object?>[]});
       expect(processManager.startedCommands, isEmpty);
@@ -682,6 +686,7 @@ Found 2 Dart Tooling Daemon instance(s):
           {
             'phase': 'compile',
             'kind': 'compile_error',
+            'severity': 'error',
             'summary': 'lib/card.dart:10:5: Error: Expected semicolon.',
           },
         ],

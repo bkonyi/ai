@@ -313,7 +313,9 @@ base mixin WidgetPreviewSupport
         'Renders a Flutter widget preview by ID or unique preview name, or '
         'renders all previews in the project in an interactive gallery view '
         'when `previewId` is omitted or set to "*". Returns structured '
-        'build/layout/paint diagnostics and PNG snapshots.',
+        'build/layout/paint diagnostics and PNG snapshots. Use proactively '
+        'after creating or modifying Flutter widgets or UI to verify layout, '
+        'overflow, and visual appearance without launching a full app.',
     annotations: ToolAnnotations(
       title: 'Render widget preview',
       readOnlyHint: true,

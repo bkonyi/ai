@@ -5969,6 +5969,11 @@ resolution: workspace
         );
       },
     );
+
+    test('server instructions mention widget preview tools', () {
+      expect(server.instructions, contains(ToolNames.listWidgetPreviews.name));
+      expect(server.instructions, contains(ToolNames.renderWidgetPreview.name));
+    });
   });
 }
 

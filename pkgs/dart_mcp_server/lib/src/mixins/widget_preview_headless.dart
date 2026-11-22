@@ -30,10 +30,62 @@ typedef _StartedPreviewEvent = ({
 /// Lifecycle management for warm `flutter widget-preview start --headless`
 /// child processes.
 extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
+  /// Runs [operation] while pausing idle expiry for [session]'s owned headless
+  /// daemon, re-arming the idle timer once no operations remain in flight.
+  Future<T> _runWithHeadlessLease<T>(
+    String rootKey,
+    _ResolvedPreviewSession session,
+    Future<T> Function(_ResolvedPreviewSession session) operation,
+  ) async {
+    final headless = session.headlessSession;
+    if (headless != null) {
+      headless.cancelIdleTimer();
+      headless.activeOperations++;
+    }
+    try {
+      return await operation(session);
+    } finally {
+      if (headless != null) {
+        headless.activeOperations--;
+        if (headless.activeOperations == 0) {
+          _scheduleHeadlessIdleEviction(rootKey, headless);
+        }
+      }
+    }
+  }
+
+  bool _isIdleEvictable(String rootKey, _HeadlessPreviewSession session) =>
+      !session.disposed &&
+      session.activeOperations == 0 &&
+      !_isShuttingDown &&
+      _headlessSessions[rootKey] == session;
+
+  void _scheduleHeadlessIdleEviction(
+    String rootKey,
+    _HeadlessPreviewSession session,
+  ) {
+    session.cancelIdleTimer();
+    final timeout = headlessIdleTimeout;
+    if (timeout == null || !_isIdleEvictable(rootKey, session)) {
+      return;
+    }
+    session.idleTimer = Timer(timeout, () {
+      session.idleTimer = null;
+      if (!_isIdleEvictable(rootKey, session)) return;
+      log(
+        .info,
+        'Stopping idle headless widget preview session after $timeout.',
+      );
+      unawaited(_evictHeadlessSession(rootKey, session));
+    });
+  }
+
   /// Closes [session]'s DTD connection and terminates its process tree.
   Future<bool> _disposeHeadlessSession(_HeadlessPreviewSession session) async {
     if (session.disposed) return true;
-    session.disposed = true;
+    session
+      ..disposed = true
+      ..cancelIdleTimer();
     await _closeDtdQuietly(session.dtd);
     return _terminateProcessGroup(
       processPid: session.process.pid,
@@ -253,7 +305,9 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
               _headlessSessions[rootKey] == createdSession) {
             _headlessSessions.remove(rootKey);
             final distinctToolPid = createdSession.toolPid;
-            createdSession.disposed = true;
+            createdSession
+              ..disposed = true
+              ..cancelIdleTimer();
             await _closeDtdQuietly(createdSession.dtd);
             if (distinctToolPid != null &&
                 distinctToolPid > 0 &&
@@ -320,6 +374,7 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
       final displaced = _headlessSessions[rootKey];
       createdSession = session;
       _headlessSessions[rootKey] = session;
+      _scheduleHeadlessIdleEviction(rootKey, session);
       if (displaced != null && displaced != session) {
         await _disposeHeadlessSession(displaced);
       }
@@ -471,6 +526,19 @@ final class _HeadlessPreviewSession {
 
   /// Whether this session has already been disposed.
   bool disposed = false;
+
+  /// Number of MCP tool operations currently holding a lease on this session.
+  int activeOperations = 0;
+
+  /// Timer scheduled to evict this session once idle for
+  /// [WidgetPreviewSupport.headlessIdleTimeout].
+  Timer? idleTimer;
+
+  /// Cancels any pending [idleTimer].
+  void cancelIdleTimer() {
+    idleTimer?.cancel();
+    idleTimer = null;
+  }
 }
 
 /// Tracks an in-progress headless startup so `stop_widget_preview` or server

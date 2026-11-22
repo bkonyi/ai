@@ -1435,6 +1435,109 @@ Found 2 Dart Tooling Daemon instance(s):
       dtdBroker.unregisterService('PreviewScaffold-cold');
       server.scaffoldConnectTimeout = const Duration(milliseconds: 35);
 
+      var respawnCount = 0;
+      stubHeadlessSpawn((_) {
+        respawnCount++;
+        return _ControllableProcess(pid: 8401 + respawnCount, exitOnKill: false)
+          ..emitStdout(
+            startedEventLine(
+              dtdUri: dtdBroker.uri,
+              previewService: 'widget-preview-cold',
+              scaffoldService: 'PreviewScaffold-cold',
+            ),
+          );
+      });
+
+      final timeoutResult = await callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      expect(timeoutResult.isError, isTrue);
+      expect(textOf(timeoutResult), contains('Timed out after'));
+      // Warm owned session was evicted and respawned once; failed respawn was
+      // also evicted so no wedged daemon remains cached.
+      expect(processManager.startedCommands, hasLength(2));
+      expect(processManager.killedPids, [8401, 8402]);
+    });
+
+    test('respawns warm owned headless session when scaffold disconnects and '
+        'times out, recovering on healthy replacement', () async {
+      server
+        ..scaffoldPollInterval = const Duration(milliseconds: 10)
+        ..scaffoldConnectTimeout = const Duration(milliseconds: 40);
+      var session1Connected = true;
+      final dtdBroker = await startBroker(
+        registerSession: false,
+        previewService: 'widget-preview-s1',
+        scaffoldService: 'PreviewScaffold-s1',
+      );
+      dtdBroker
+        ..registerPreviewSession(
+          previewService: 'widget-preview-s1',
+          scaffoldService: 'PreviewScaffold-s1',
+          scaffoldStream: 'WidgetPreviewScaffold-s1',
+          isScaffoldConnected: () => session1Connected,
+          onCapturePreview: (_) => captureOkResponse(name: 'Session 1'),
+        )
+        ..registerPreviewSession(
+          previewService: 'widget-preview-s2',
+          scaffoldService: 'PreviewScaffold-s2',
+          scaffoldStream: 'WidgetPreviewScaffold-s2',
+          onCapturePreview: (_) => captureOkResponse(name: 'Session 2'),
+        );
+
+      var spawnIndex = 0;
+      stubHeadlessSpawn((_) {
+        spawnIndex++;
+        return _ControllableProcess(pid: 8450 + spawnIndex, exitOnKill: false)
+          ..emitStdout(
+            startedEventLine(
+              dtdUri: dtdBroker.uri,
+              previewService: 'widget-preview-s$spawnIndex',
+              scaffoldService: 'PreviewScaffold-s$spawnIndex',
+            ),
+          );
+      });
+
+      final initial = await callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      expect(initial.isError, isFalse);
+      expect(processManager.startedCommands, hasLength(1));
+
+      // Simulate headless Chrome hanging/disappearing while DTD stays alive.
+      session1Connected = false;
+      dtdBroker.unregisterService('PreviewScaffold-s1');
+
+      final recovered = await callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      expect(recovered.isError, isFalse);
+      expect(textOf(recovered), contains('Session 2'));
+      expect(processManager.startedCommands, hasLength(2));
+      expect(processManager.killedPids, [8451]);
+    });
+
+    test('keeps cold-start headless daemon warm on scaffold connect timeout '
+        'so subsequent retries do not loop cold starts', () async {
+      server
+        ..scaffoldPollInterval = const Duration(milliseconds: 10)
+        ..scaffoldConnectTimeout = const Duration(milliseconds: 35);
+      final dtdBroker = await startBroker(
+        registerSession: false,
+        previewService: 'widget-preview-slow-cold',
+        scaffoldService: 'PreviewScaffold-slow-cold',
+        spawnPid: 8440,
+      );
+      dtdBroker.registerPreviewSession(
+        previewService: 'widget-preview-slow-cold',
+        scaffoldService: 'PreviewScaffold-slow-cold',
+        scaffoldStream: 'WidgetPreviewScaffold-slow-cold',
+        isScaffoldConnected: () => false,
+      );
+
       final timeoutResult = await callRenderPreview(
         previewId: _cardPreviewId,
         sync: false,
@@ -1443,6 +1546,71 @@ Found 2 Dart Tooling Daemon instance(s):
       expect(textOf(timeoutResult), contains('Timed out after'));
       expect(processManager.startedCommands, hasLength(1));
       expect(processManager.killedPids, isEmpty);
+    });
+
+    test('reaps idle warm headless sessions after headlessIdleTimeout while '
+        'keeping sessions alive during in-flight operations', () async {
+      server.headlessIdleTimeout = const Duration(milliseconds: 60);
+      final slowCaptureCompleter = Completer<void>();
+      final dtdBroker = await startBroker(
+        registerSession: false,
+        previewService: 'widget-preview-idle-1',
+        scaffoldService: 'PreviewScaffold-idle-1',
+      );
+      for (final i in const [1, 2]) {
+        dtdBroker.registerPreviewSession(
+          previewService: 'widget-preview-idle-$i',
+          scaffoldService: 'PreviewScaffold-idle-$i',
+          onCapturePreview: (_) async {
+            await slowCaptureCompleter.future;
+            return captureOkResponse(name: 'Idle $i');
+          },
+        );
+      }
+
+      var spawnIndex = 0;
+      stubHeadlessSpawn((_) {
+        spawnIndex++;
+        return _ControllableProcess(pid: 8480 + spawnIndex, exitOnKill: false)
+          ..emitStdout(
+            startedEventLine(
+              dtdUri: dtdBroker.uri,
+              previewService: 'widget-preview-idle-$spawnIndex',
+              scaffoldService: 'PreviewScaffold-idle-$spawnIndex',
+            ),
+          );
+      });
+
+      // First call starts session 1; hold an in-flight call longer than the
+      // idle timeout to confirm active operations pause idle reaping.
+      final slowCall = callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(processManager.killedPids, isEmpty);
+
+      slowCaptureCompleter.complete();
+      final firstResult = await slowCall;
+      expect(firstResult.isError, isFalse);
+      expect(processManager.killedPids, isEmpty);
+
+      // Once idle past headlessIdleTimeout, session 1 is reaped automatically.
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (processManager.killedPids.isEmpty &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      expect(processManager.killedPids, [8481]);
+
+      // Subsequent tool call transparently cold-starts session 2.
+      final secondResult = await callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      expect(secondResult.isError, isFalse);
+      expect(textOf(secondResult), contains('Idle 2'));
+      expect(processManager.startedCommands, hasLength(2));
     });
 
     test(

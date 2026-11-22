@@ -452,7 +452,10 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     String rootKey,
   ) async {
     if (_headlessSessions[rootKey] case final cached?) {
-      if (!cached.dtd.isClosed) return _wrapHeadlessSession(rootKey, cached);
+      if (!cached.dtd.isClosed) {
+        cached.cancelIdleTimer();
+        return _wrapHeadlessSession(rootKey, cached);
+      }
       await _evictHeadlessSession(rootKey, cached);
     }
     return null;

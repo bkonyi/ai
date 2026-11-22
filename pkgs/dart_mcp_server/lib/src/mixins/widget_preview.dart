@@ -55,6 +55,7 @@ const _compilePhase = 'compile';
 const _compileSuccessKey = 'compileSuccess';
 const _dataUriPrefix = 'data:';
 const _defaultGalleryCaptureTimeout = Duration(seconds: 45);
+const _defaultHeadlessIdleTimeout = Duration(minutes: 15);
 const _defaultHeadlessStartupTimeout = Duration(seconds: 90);
 const _defaultRpcTimeout = Duration(seconds: 45);
 const _defaultScaffoldConnectTimeout = Duration(
@@ -213,6 +214,11 @@ base mixin WidgetPreviewSupport
   /// before deferring remaining thumbnails to the MCP App viewer.
   @visibleForTesting
   Duration galleryCaptureTimeout = _defaultGalleryCaptureTimeout;
+
+  /// Maximum duration an idle owned headless daemon stays warm before automatic
+  /// disposal, or `null` to disable idle reaping.
+  @visibleForTesting
+  Duration? headlessIdleTimeout = _defaultHeadlessIdleTimeout;
 
   /// Maximum duration to wait for `flutter widget-preview start --headless` to
   /// emit `widget_preview.started`.
@@ -613,7 +619,9 @@ base mixin WidgetPreviewSupport
 
   /// Runs [operation] against a resolved preview session for [normalizedRoot],
   /// performing a single eviction and respawn or DTD re-probe if a warm
-  /// session has disconnected or hung.
+  /// session has disconnected or hung (including warm owned scaffold connect
+  /// timeouts, whose worst-case recovery spans scaffold wait + startup +
+  /// scaffold wait).
   Future<CallToolResult> _executeWithSessionRecovery({
     required int activeRootCount,
     required String context,
@@ -628,19 +636,22 @@ base mixin WidgetPreviewSupport
         normalizedRoot,
         activeRootCount: activeRootCount,
       );
-      return await operation(session);
+      return await _runWithHeadlessLease(rootKey, session, operation);
     } on _UnsupportedFlutterVersionException catch (e) {
       if (e.evictOwnedSession && session != null && session.ownsProcess) {
         await _evictSession(rootKey, session);
       }
       return _errorResultFromException(e, context: context);
-    } on _ScaffoldConnectTimeoutException catch (e) {
-      return _errorResultFromException(e, context: context);
     } on Object catch (error, stackTrace) {
       final failedSession = session;
-      if (failedSession == null ||
-          !_isRecoverableSessionFailure(error, failedSession.dtd)) {
-        if (error is! _ServiceDisappearedException) {
+      final recoverable =
+          failedSession != null &&
+          (error is _ScaffoldConnectTimeoutException
+              ? failedSession.ownsProcess && !failedSession.coldStart
+              : _isRecoverableSessionFailure(error, failedSession.dtd));
+      if (!recoverable) {
+        if (error is! _ServiceDisappearedException &&
+            error is! _ScaffoldConnectTimeoutException) {
           log(.error, '$context: $error\n$stackTrace');
         }
         return _errorResultFromException(error, context: context);
@@ -661,10 +672,18 @@ base mixin WidgetPreviewSupport
           respawnedSession =
               await _tryResolveCachedHeadlessSession(rootKey) ??
               await _startOrJoinHeadlessSession(normalizedRoot);
-          return await operation(respawnedSession);
+          return await _runWithHeadlessLease(
+            rootKey,
+            respawnedSession,
+            operation,
+          );
         } on Object catch (retryError, retryStack) {
           if (respawnedSession != null &&
-              (_isRecoverableSessionFailure(retryError, respawnedSession.dtd) ||
+              (retryError is _ScaffoldConnectTimeoutException ||
+                  _isRecoverableSessionFailure(
+                    retryError,
+                    respawnedSession.dtd,
+                  ) ||
                   (retryError is _UnsupportedFlutterVersionException &&
                       retryError.evictOwnedSession))) {
             await _evictSession(rootKey, respawnedSession);

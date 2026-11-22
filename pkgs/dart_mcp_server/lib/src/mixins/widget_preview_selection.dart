@@ -43,6 +43,18 @@ const _pngSignatureBytes = <int>[
   0x0A,
 ];
 
+typedef _StoredSelectionEntry = ({
+  String? croppedImageBase64,
+  int index,
+  Map<String, Object?> resourceJson,
+});
+
+typedef _StoredSelectionSnapshot = ({
+  List<_StoredSelectionEntry> entries,
+  String? projectRoot,
+  String updatedAt,
+});
+
 extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
   Future<CallToolResult> _saveWidgetPreviewSelection(
     CallToolRequest request,
@@ -61,32 +73,24 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
         'entries (${rawSelections.length}).',
       );
     }
-
-    final String? rawProjectRoot;
-    switch (args[ParameterNames.projectRoot]) {
-      case final String? value:
-        rawProjectRoot = value;
-      default:
-        return _selectionArgumentError(
-          'Invalid `${ParameterNames.projectRoot}` argument: expected a string '
-          'path or file URI.',
-        );
+    final rawProjectRoot = args[ParameterNames.projectRoot];
+    if (rawProjectRoot != null && rawProjectRoot is! String) {
+      return _selectionArgumentError(
+        'Invalid `${ParameterNames.projectRoot}` argument: expected a string '
+        'path or file URI.',
+      );
     }
 
     final (:entries, :errorMessage) = _parseSelectionEntries(rawSelections);
-    if (errorMessage != null) {
-      return _selectionArgumentError(errorMessage);
-    }
+    if (errorMessage != null) return _selectionArgumentError(errorMessage);
 
     final (:normalizedRoot, :errorResult) = await _resolveSelectionProjectRoot(
-      rawProjectRoot,
+      rawProjectRoot as String?,
     );
-    if (errorResult != null) {
-      return errorResult;
-    }
+    if (errorResult != null) return errorResult;
 
     final updatedAt = DateTime.now().toUtc().toIso8601String();
-    final snapshot = _StoredPreviewSelectionSnapshot(
+    final snapshot = (
       entries: entries,
       projectRoot: normalizedRoot,
       updatedAt: updatedAt,
@@ -100,12 +104,9 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
       _lastSelectionRootKey = null;
     }
 
-    final cropCount = entries
-        .where((entry) => entry.croppedImageBase64 != null)
-        .length;
     final resultMap = <String, Object?>{
       _countKey: entries.length,
-      _cropCountKey: cropCount,
+      _cropCountKey: entries.where((e) => e.croppedImageBase64 != null).length,
       _updatedAtKey: updatedAt,
       _projectRootKey: ?normalizedRoot,
     };
@@ -126,7 +127,7 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
   ) async {
     final watch = Stopwatch()..start();
     final singleKnownRoot = await _tryResolveSingleKnownRootPath();
-    final _StoredPreviewSelectionSnapshot? snapshot;
+    final _StoredSelectionSnapshot? snapshot;
     if (singleKnownRoot != null) {
       snapshot = _selectionSnapshotsByRootKey[_rootCacheKey(singleKnownRoot)];
     } else if (_lastSelectionRootKey case final String rootKey) {
@@ -135,14 +136,12 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
       snapshot = _unscopedSelectionSnapshot;
     }
 
-    final entries = snapshot?.entries ?? const <_StoredPreviewSelectionEntry>[];
+    final entries = snapshot?.entries ?? const <_StoredSelectionEntry>[];
     final jsonPayload = <String, Object?>{
       _countKey: entries.length,
       _updatedAtKey: ?snapshot?.updatedAt,
       _projectRootKey: ?snapshot?.projectRoot,
-      ParameterNames.selections: [
-        for (final entry in entries) entry.resourceJson,
-      ],
+      ParameterNames.selections: [for (final e in entries) e.resourceJson],
     };
 
     final result = ReadResourceResult(
@@ -183,34 +182,22 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
     }
     if (trimmed.contains('\x00')) {
       return (
-        errorResult: CallToolResult(
-          content: [
-            TextContent(
-              text:
-                  'Invalid `${ParameterNames.projectRoot}`: NUL characters '
-                  'are not permitted.',
-            ),
-          ],
-          isError: true,
-        )..failureReason = CallToolFailureReason.invalidRootPath,
+        errorResult: _rootError(
+          'Invalid `${ParameterNames.projectRoot}`: NUL characters '
+          'are not permitted.',
+        ),
         normalizedRoot: null,
       );
     }
     final candidateUri = fileSystem.path.isAbsolute(trimmed)
         ? fileSystem.directory(trimmed).uri.toString()
         : trimmed;
-    return switch (await _validateAndNormalizeRoot({
+    final validated = await _validateAndNormalizeRoot({
       ParameterNames.root: candidateUri,
-    })) {
-      _InvalidRootResult(:final errorResult) => (
-        errorResult: errorResult,
-        normalizedRoot: null,
-      ),
-      _ValidRootResult(:final normalizedRoot) => (
-        errorResult: null,
-        normalizedRoot: normalizedRoot,
-      ),
-    };
+    });
+    return validated.errorResult != null
+        ? (errorResult: validated.errorResult, normalizedRoot: null)
+        : (errorResult: null, normalizedRoot: validated.normalizedRoot);
   }
 
   Future<String?> _tryResolveSingleKnownRootPath() async {
@@ -221,18 +208,13 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
       return null;
     }
     final isWindowsStyle = fileSystem.path.style == p.Style.windows;
-    final resolvedPaths = <String>[];
-    for (final root in currentKnownRoots) {
-      final parsed = Uri.tryParse(root.uri);
-      if (parsed == null) continue;
-      final path = _tryConvertFileUriToPath(
-        parsed,
-        isWindowsStyle: isWindowsStyle,
-      );
-      if (path != null) {
-        resolvedPaths.add(_normalizeProjectRoot(path));
-      }
-    }
+    final resolvedPaths = <String>[
+      for (final root in currentKnownRoots)
+        if (Uri.tryParse(root.uri) case final parsed?)
+          if (_tryConvertFileUriToPath(parsed, isWindowsStyle: isWindowsStyle)
+              case final path?)
+            _normalizeProjectRoot(path),
+    ];
     return resolvedPaths.length == 1 ? resolvedPaths.single : null;
   }
 }
@@ -241,14 +223,13 @@ CallToolResult _selectionArgumentError(String message) =>
     CallToolResult(content: [Content.text(text: message)], isError: true)
       ..failureReason = CallToolFailureReason.argumentError;
 
-({List<_StoredPreviewSelectionEntry> entries, String? errorMessage})
+({List<_StoredSelectionEntry> entries, String? errorMessage})
 _parseSelectionEntries(List<Object?> rawSelections) {
-  final entries = <_StoredPreviewSelectionEntry>[];
+  final entries = <_StoredSelectionEntry>[];
   var totalCropBytes = 0;
-
-  ({List<_StoredPreviewSelectionEntry> entries, String? errorMessage}) fail(
+  ({List<_StoredSelectionEntry> entries, String? errorMessage}) fail(
     String message,
-  ) => (entries: const <_StoredPreviewSelectionEntry>[], errorMessage: message);
+  ) => (entries: const <_StoredSelectionEntry>[], errorMessage: message);
 
   for (var i = 0; i < rawSelections.length; i++) {
     final rawItem = rawSelections[i];
@@ -276,17 +257,12 @@ _parseSelectionEntries(List<Object?> rawSelections) {
         'expected a string.',
       );
     }
-    final previewId = rawPreviewId is String ? rawPreviewId : '';
-
     final rawPreviewName = map[_previewNameKey];
     if (rawPreviewName != null && rawPreviewName is! String) {
       return fail(
         'Invalid `$_previewNameKey` at selection index $i: expected a string.',
       );
     }
-    final previewName = rawPreviewName is String && rawPreviewName.isNotEmpty
-        ? rawPreviewName
-        : null;
 
     final parsedX = _extractOptionalInt(map[_xKey]);
     final parsedY = _extractOptionalInt(map[_yKey]);
@@ -340,9 +316,7 @@ _parseSelectionEntries(List<Object?> rawSelections) {
 
     final (items: widgets, errorMessage: widgetError) =
         _parseOptionalSelectedWidgets(map[_widgetsKey], selectionIndex: i);
-    if (widgetError != null) {
-      return fail(widgetError);
-    }
+    if (widgetError != null) return fail(widgetError);
 
     final rawCrop = map[_croppedImageBase64Key];
     String? croppedImageBase64;
@@ -383,35 +357,35 @@ _parseSelectionEntries(List<Object?> rawSelections) {
     }
 
     final index = entries.length + 1;
-    final resourceJson = <String, Object?>{
-      _idKey: '$_selectionIdPrefix$index',
-      _indexKey: index,
-      _kindKey: kind,
-      ParameterNames.previewId: previewId,
-      _previewNameKey: ?previewName,
-      _xKey: parsedX.value ?? 0,
-      _yKey: parsedY.value ?? 0,
-      ParameterNames.width: kind == _pointKind ? 0 : (parsedWidth.value ?? 0),
-      ParameterNames.height: kind == _pointKind ? 0 : (parsedHeight.value ?? 0),
-      _previewWidthKey: parsedPreviewW.value ?? 0,
-      _previewHeightKey: parsedPreviewH.value ?? 0,
-      ParameterNames.brightness: ?brightness,
-      _textScaleFragmentKey: ?parsedTextScale.value,
-      _zoomKey: ?parsedZoom.value,
-      _widgetsKey: ?widgets,
-      if (croppedImageBase64 != null) ...{
-        _hasCropKey: true,
-        _cropUriKey:
-            '${WidgetPreviewSupport.widgetPreviewSelectionUri}#crop-$index',
+    entries.add((
+      croppedImageBase64: croppedImageBase64,
+      index: index,
+      resourceJson: <String, Object?>{
+        _idKey: '$_selectionIdPrefix$index',
+        _indexKey: index,
+        _kindKey: kind,
+        ParameterNames.previewId: rawPreviewId is String ? rawPreviewId : '',
+        if (rawPreviewName is String && rawPreviewName.isNotEmpty)
+          _previewNameKey: rawPreviewName,
+        _xKey: parsedX.value ?? 0,
+        _yKey: parsedY.value ?? 0,
+        ParameterNames.width: kind == _pointKind ? 0 : (parsedWidth.value ?? 0),
+        ParameterNames.height: kind == _pointKind
+            ? 0
+            : (parsedHeight.value ?? 0),
+        _previewWidthKey: parsedPreviewW.value ?? 0,
+        _previewHeightKey: parsedPreviewH.value ?? 0,
+        ParameterNames.brightness: ?brightness,
+        _textScaleFragmentKey: ?parsedTextScale.value,
+        _zoomKey: ?parsedZoom.value,
+        _widgetsKey: ?widgets,
+        if (croppedImageBase64 != null) ...{
+          _hasCropKey: true,
+          _cropUriKey:
+              '${WidgetPreviewSupport.widgetPreviewSelectionUri}#crop-$index',
+        },
       },
-    };
-    entries.add(
-      _StoredPreviewSelectionEntry(
-        croppedImageBase64: croppedImageBase64,
-        index: index,
-        resourceJson: resourceJson,
-      ),
-    );
+    ));
   }
   return (entries: entries, errorMessage: null);
 }
@@ -463,13 +437,9 @@ _parseOptionalSelectedWidgets(
         widgetName.isEmpty ||
         (keyVal != null && keyVal is! String) ||
         (textVal != null && textVal is! String) ||
-        !x.valid ||
         x.value == null ||
-        !y.valid ||
         y.value == null ||
-        !width.valid ||
         width.value == null ||
-        !height.valid ||
         height.value == null) {
       return (
         errorMessage:
@@ -493,22 +463,19 @@ _parseOptionalSelectedWidgets(
 ({bool valid, int? value}) _extractOptionalInt(Object? raw, {int? min}) =>
     switch (raw) {
       null => (valid: true, value: null),
-      final num value when value.isFinite => switch (value.round()) {
-        final int rounded when min == null || rounded >= min => (
-          valid: true,
-          value: rounded,
-        ),
-        _ => (valid: false, value: null),
-      },
+      final num v when v.isFinite && (min == null || v.round() >= min) => (
+        valid: true,
+        value: v.round(),
+      ),
       _ => (valid: false, value: null),
     };
 
 ({bool valid, double? value}) _extractOptionalPositiveDouble(Object? raw) =>
     switch (raw) {
       null => (valid: true, value: null),
-      final num value when value.isFinite && value > 0 => (
+      final num v when v.isFinite && v > 0 => (
         valid: true,
-        value: value.toDouble(),
+        value: v.toDouble(),
       ),
       _ => (valid: false, value: null),
     };
@@ -526,28 +493,4 @@ _parseOptionalSelectedWidgets(
   } on FormatException {
     return null;
   }
-}
-
-final class _StoredPreviewSelectionSnapshot {
-  const _StoredPreviewSelectionSnapshot({
-    required this.entries,
-    required this.updatedAt,
-    this.projectRoot,
-  });
-
-  final List<_StoredPreviewSelectionEntry> entries;
-  final String? projectRoot;
-  final String updatedAt;
-}
-
-final class _StoredPreviewSelectionEntry {
-  const _StoredPreviewSelectionEntry({
-    required this.index,
-    required this.resourceJson,
-    this.croppedImageBase64,
-  });
-
-  final String? croppedImageBase64;
-  final int index;
-  final Map<String, Object?> resourceJson;
 }

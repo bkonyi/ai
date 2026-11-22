@@ -5,11 +5,13 @@
 part of 'widget_preview.dart';
 
 const _localhostHost = 'localhost';
-const _rpcClientClosedMarker = 'client closed';
-const _rpcClientClosingMarker = 'client is closing';
-const _rpcConnectionClosedMarker = 'connection closed';
 const _rpcFullDataKey = 'full';
-const _rpcTimeoutExceptionMarker = 'timeoutexception';
+const _rpcRecoverableMarkers = <String>[
+  'timeoutexception',
+  'connection closed',
+  'client is closing',
+  'client closed',
+];
 
 extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
   Future<DTDResponse> _callPreviewService(
@@ -41,7 +43,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
         method: method,
         service: session.scaffoldService,
       );
-    } on _DisappearedServiceRpcException catch (e) {
+    } on _ServiceDisappearedException catch (e) {
       await _handleDisappearedScaffold(session, e.cause);
       rethrow;
     } on RpcException catch (e) {
@@ -72,7 +74,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
       // `previewService` is still alive, so the scaffold is likely
       // re-registering (e.g., during a hot restart); surface the transient
       // RPC error without killing the healthy warm process.
-      throw _TransientScaffoldDisappearedException(cause);
+      throw _ServiceDisappearedException(cause, isTransientScaffold: true);
     }
   }
 
@@ -97,27 +99,19 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     } on Object catch (error) {
       if (error is RpcException &&
           error.code == RpcErrorCodes.kMethodNotFound) {
-        final serviceRegistered = await _isServiceRegistered(
-          session.dtd,
-          service,
-        );
-        if (serviceRegistered == true) {
+        if (await _isServiceRegistered(session.dtd, service) == true) {
           await _evictHeadlessIfPresent(session);
           throw _UnsupportedFlutterVersionException(
             'DTD method "$service.$method" is unavailable (${error.message})',
           );
         }
-        if (isPreviewServiceCall) {
-          await _evictHeadlessIfPresent(session);
-        }
-        throw _DisappearedServiceRpcException(error);
+        if (isPreviewServiceCall) await _evictHeadlessIfPresent(session);
+        throw _ServiceDisappearedException(error);
       }
       final shouldEvict = isPreviewServiceCall
           ? _isPreviewServiceOrTransportFailure(error, session.dtd)
           : _isDtdTransportFailure(error, session.dtd);
-      if (shouldEvict) {
-        await _evictHeadlessIfPresent(session);
-      }
+      if (shouldEvict) await _evictHeadlessIfPresent(session);
       rethrow;
     }
   }
@@ -150,13 +144,8 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
       registered,
       session.scaffoldService,
     );
-    if (scaffoldMethods == null) {
-      return false;
-    }
-    final hasCapture = scaffoldMethods.contains(_capturePreviewMethod);
-    if (hasCapture) {
-      return true;
-    }
+    if (scaffoldMethods == null) return false;
+    if (scaffoldMethods.contains(_capturePreviewMethod)) return true;
     if (scaffoldConnected && scaffoldMethods.isNotEmpty) {
       throw _UnsupportedFlutterVersionException(
         'Scaffold service "${session.scaffoldService}" is missing required '
@@ -171,37 +160,27 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
       session,
       _getServiceInfoMethod,
     );
-    final initialResult = initialInfo.result;
-    _updateWebPreviewUri(session, initialResult);
-    final initialConnected =
-        initialResult[_scaffoldConnectedKey] as bool? ?? false;
-    if (initialConnected &&
+    _updateWebPreviewUri(session, initialInfo.result);
+    if ((initialInfo.result[_scaffoldConnectedKey] as bool? ?? false) &&
         await _isScaffoldReady(session, scaffoldConnected: true)) {
       return;
     }
 
     final scaffoldStream =
-        (initialResult[_scaffoldStreamKey] as String?) ??
+        (initialInfo.result[_scaffoldStreamKey] as String?) ??
         _deriveScaffoldStreamName(session.previewService);
     var wakeSignal = Completer<void>();
-    void notifyWake() {
-      if (!wakeSignal.isCompleted) {
-        wakeSignal.complete();
-      }
-    }
-
     final subscriptions = <StreamSubscription<DTDEvent>>[];
     final subscribedStreams = <String>[];
-    Future<void> listenStream(
-      String streamId,
-      bool Function(DTDEvent) predicate,
-    ) async {
-      final subscription = session.dtd.onEvent(streamId).listen((event) {
-        if (predicate(event)) {
-          notifyWake();
-        }
-      });
-      subscriptions.add(subscription);
+
+    Future<void> listenStream(String streamId, String expectedKind) async {
+      subscriptions.add(
+        session.dtd.onEvent(streamId).listen((event) {
+          if (event.kind == expectedKind && !wakeSignal.isCompleted) {
+            wakeSignal.complete();
+          }
+        }),
+      );
       try {
         await session.dtd.streamListen(streamId).timeout(rpcTimeout);
         subscribedStreams.add(streamId);
@@ -217,20 +196,16 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
 
     final stopwatch = Stopwatch()..start();
     try {
-      await listenStream(
-        scaffoldStream,
-        (event) => event.kind == _scaffoldConnectedEvent,
-      );
+      await listenStream(scaffoldStream, _scaffoldConnectedEvent);
       await listenStream(
         CoreDtdServiceConstants.servicesStreamId,
-        (event) => event.kind == CoreDtdServiceConstants.serviceRegisteredKind,
+        CoreDtdServiceConstants.serviceRegisteredKind,
       );
 
       while (true) {
         final info = await _callPreviewService(session, _getServiceInfoMethod);
         _updateWebPreviewUri(session, info.result);
-        final connected = info.result[_scaffoldConnectedKey] as bool? ?? false;
-        if (connected &&
+        if ((info.result[_scaffoldConnectedKey] as bool? ?? false) &&
             await _isScaffoldReady(session, scaffoldConnected: true)) {
           return;
         }
@@ -245,9 +220,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
             ? remaining
             : scaffoldPollInterval;
         await wakeSignal.future.timeout(waitDuration, onTimeout: () {});
-        if (wakeSignal.isCompleted) {
-          wakeSignal = Completer<void>();
-        }
+        if (wakeSignal.isCompleted) wakeSignal = Completer<void>();
       }
     } finally {
       for (final subscription in subscriptions) {
@@ -259,9 +232,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
       }
       for (final streamId in subscribedStreams) {
         try {
-          if (!session.dtd.isClosed) {
-            await session.dtd.streamCancel(streamId);
-          }
+          if (!session.dtd.isClosed) await session.dtd.streamCancel(streamId);
         } on Object {
           // Ignore streamCancel errors on closed or disconnecting DTD sockets.
         }
@@ -269,30 +240,38 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     }
   }
 
+  Future<({_ResolvedPreviewSession? session, String? legacyServiceName})>
+  _probeConnectedDtds(String normalizedRoot) async {
+    String? connectedLegacyService;
+    for (final dtd in _connectedDtds) {
+      if (dtd.isClosed) continue;
+      final (:session, :legacyServiceName) = await _probeDtdForPreviewService(
+        dtd: dtd,
+        normalizedRoot: normalizedRoot,
+        ownsDtdConnection: false,
+      );
+      if (session != null) {
+        return (session: session, legacyServiceName: connectedLegacyService);
+      }
+      connectedLegacyService ??= legacyServiceName;
+    }
+    return (session: null, legacyServiceName: connectedLegacyService);
+  }
+
   Future<_ResolvedPreviewSession> _resolvePreviewSession(
     String normalizedRoot, {
     required int activeRootCount,
   }) async {
     final rootKey = _rootCacheKey(normalizedRoot);
-    String? connectedLegacyService;
 
     // 1. Check already-connected DTD instances from DartToolingDaemonSupport.
-    for (final dtd in _connectedDtds) {
-      if (dtd.isClosed) continue;
-      switch (await _probeDtdForPreviewService(
-        dtd: dtd,
-        normalizedRoot: normalizedRoot,
-        ownsDtdConnection: false,
-        rootKey: rootKey,
-      )) {
-        case _DtdMatchedSession(:final session):
-          return session;
-        case _DtdNoMatch(legacyServiceName: final legacy?):
-          connectedLegacyService ??= legacy;
-        case _DtdNoMatch():
-          break;
-      }
-    }
+    final (
+      session: connectedSession,
+      legacyServiceName: connectedLegacyService,
+    ) = await _probeConnectedDtds(
+      normalizedRoot,
+    );
+    if (connectedSession != null) return connectedSession;
 
     // 2. Check cached warm headless session or in-flight startup for this root.
     if (await _tryResolveCachedHeadlessSession(rootKey) case final cached?) {
@@ -303,16 +282,9 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     }
 
     // 3. Scan active DTD instances reported by `dart tooling-daemon --list`.
-    final (
-      matchedExternal,
-      discoveredLegacyService,
-    ) = await _scanDiscoveredDtds(
-      normalizedRoot: normalizedRoot,
-      rootKey: rootKey,
-    );
-    if (matchedExternal != null) {
-      return matchedExternal;
-    }
+    final (matchedExternal, discoveredLegacyService) =
+        await _scanDiscoveredDtds(normalizedRoot);
+    if (matchedExternal != null) return matchedExternal;
 
     // Re-check cached session in case another caller finished starting a
     // headless session while `_discoverActiveDtdUris()` was suspended.
@@ -337,36 +309,17 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     String normalizedRoot, {
     required int activeRootCount,
   }) async {
-    final rootKey = _rootCacheKey(normalizedRoot);
-    String? connectedLegacyService;
+    final (matchedDiscovered, discoveredLegacyService) =
+        await _scanDiscoveredDtds(normalizedRoot);
+    if (matchedDiscovered != null) return matchedDiscovered;
 
     final (
-      matchedDiscovered,
-      discoveredLegacyService,
-    ) = await _scanDiscoveredDtds(
-      normalizedRoot: normalizedRoot,
-      rootKey: rootKey,
+      session: connectedSession,
+      legacyServiceName: connectedLegacyService,
+    ) = await _probeConnectedDtds(
+      normalizedRoot,
     );
-    if (matchedDiscovered != null) {
-      return matchedDiscovered;
-    }
-
-    for (final dtd in _connectedDtds) {
-      if (dtd.isClosed) continue;
-      switch (await _probeDtdForPreviewService(
-        dtd: dtd,
-        normalizedRoot: normalizedRoot,
-        ownsDtdConnection: false,
-        rootKey: rootKey,
-      )) {
-        case _DtdMatchedSession(:final session):
-          return session;
-        case _DtdNoMatch(legacyServiceName: final legacy?):
-          connectedLegacyService ??= legacy;
-        case _DtdNoMatch():
-          break;
-      }
-    }
+    if (connectedSession != null) return connectedSession;
 
     _throwIfLegacySessionCollides(
       activeRootCount: activeRootCount,
@@ -377,30 +330,27 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     return null;
   }
 
-  Future<(_ResolvedPreviewSession?, String?)> _scanDiscoveredDtds({
-    required String normalizedRoot,
-    required String rootKey,
-  }) async {
+  Future<(_ResolvedPreviewSession?, String?)> _scanDiscoveredDtds(
+    String normalizedRoot,
+  ) async {
     String? legacyServiceName;
-    final discoveredUris = await _discoverActiveDtdUris();
-    for (final uri in discoveredUris) {
+    for (final uri in await _discoverActiveDtdUris()) {
       DartToolingDaemon? dtd;
       try {
         dtd = await dtdConnector(uri);
-        switch (await _probeDtdForPreviewService(
+        final (
+          :session,
+          legacyServiceName: legacy,
+        ) = await _probeDtdForPreviewService(
           dtd: dtd,
           normalizedRoot: normalizedRoot,
           ownsDtdConnection: true,
-          rootKey: rootKey,
-        )) {
-          case _DtdMatchedSession(:final session):
-            dtd = null;
-            return (session, legacyServiceName);
-          case _DtdNoMatch(legacyServiceName: final legacy?):
-            legacyServiceName ??= legacy;
-          case _DtdNoMatch():
-            break;
+        );
+        if (session != null) {
+          dtd = null;
+          return (session, legacyServiceName);
         }
+        legacyServiceName ??= legacy;
       } on _UnsupportedFlutterVersionException {
         rethrow;
       } on Object catch (e) {
@@ -409,9 +359,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
           'Failed probing DTD at $uri for widget preview service: $e',
         );
       } finally {
-        if (dtd != null) {
-          await _closeDtdQuietly(dtd);
-        }
+        if (dtd != null) await _closeDtdQuietly(dtd);
       }
     }
     return (null, legacyServiceName);
@@ -433,7 +381,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     // `.widget_preview/` on disk so unrelated projects do not block spawns.
     if ((connectedLegacyService != null && activeRootCount <= 1) ||
         widgetPreviewDir.existsSync()) {
-      throw _LegacySessionCollisionException(
+      throw _UnsupportedFlutterVersionException.legacyCollision(
         normalizedRoot: normalizedRoot,
         serviceName: legacyServiceName,
       );
@@ -444,26 +392,24 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     String rootKey,
   ) async {
     if (_headlessSessions[rootKey] case final cached?) {
-      if (!cached.dtd.isClosed) {
-        return _wrapHeadlessSession(rootKey, cached);
-      }
+      if (!cached.dtd.isClosed) return _wrapHeadlessSession(rootKey, cached);
       await _evictHeadlessSession(rootKey, cached);
     }
     return null;
   }
 
-  Future<_DtdProbeOutcome> _probeDtdForPreviewService({
+  Future<({_ResolvedPreviewSession? session, String? legacyServiceName})>
+  _probeDtdForPreviewService({
     required DartToolingDaemon dtd,
     required String normalizedRoot,
     required bool ownsDtdConnection,
-    required String rootKey,
   }) async {
     final RegisteredServicesResponse registered;
     try {
       registered = await dtd.getRegisteredServices().timeout(rpcTimeout);
     } on Object catch (e) {
       log(LoggingLevel.debug, 'getRegisteredServices failed on DTD: $e');
-      return const _DtdNoMatch();
+      return (session: null, legacyServiceName: null);
     }
 
     final workspaceRootKey = _rootCacheKey(
@@ -517,28 +463,33 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
       final scaffoldService =
           (info.result[_scaffoldServiceKey] as String?) ??
           _deriveScaffoldServiceName(previewService);
-      final scaffoldConnected =
-          info.result[_scaffoldConnectedKey] as bool? ?? false;
-
-      if (scaffoldConnected) {
-        _verifyScaffoldServiceCapabilities(
-          registered: registered,
-          scaffoldService: scaffoldService,
+      if (info.result[_scaffoldConnectedKey] == true) {
+        final scaffoldMethods = _findServiceMethodNames(
+          registered,
+          scaffoldService,
         );
+        if (scaffoldMethods != null &&
+            scaffoldMethods.isNotEmpty &&
+            !scaffoldMethods.contains(_capturePreviewMethod)) {
+          throw _UnsupportedFlutterVersionException(
+            'Scaffold service "$scaffoldService" is missing required DTD '
+            'method: $_capturePreviewMethod',
+          );
+        }
       }
 
-      final webPreviewUri = _extractWebPreviewUri(info.result);
-      return _DtdMatchedSession(
-        _ResolvedPreviewSession(
+      return (
+        session: _ResolvedPreviewSession(
           dtd: dtd,
           ownsDtdConnection: ownsDtdConnection,
           previewService: previewService,
           scaffoldService: scaffoldService,
-          webPreviewUri: webPreviewUri,
+          webPreviewUri: _extractWebPreviewUri(info.result),
         ),
+        legacyServiceName: legacyServiceName,
       );
     }
-    return _DtdNoMatch(legacyServiceName: legacyServiceName);
+    return (session: null, legacyServiceName: legacyServiceName);
   }
 
   Future<List<Uri>> _discoverActiveDtdUris() async {
@@ -563,9 +514,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
       return const <Uri>[];
     }
     final stdout = result.stdout;
-    if (stdout is! String || stdout.trim().isEmpty) {
-      return const <Uri>[];
-    }
+    if (stdout is! String || stdout.trim().isEmpty) return const <Uri>[];
     final headlessUris = <Uri>{
       for (final session in _headlessSessions.values) session.dtdUri,
     };
@@ -576,26 +525,9 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
   }
 }
 
-void _verifyScaffoldServiceCapabilities({
-  required RegisteredServicesResponse registered,
-  required String scaffoldService,
-}) {
-  final scaffoldMethods = _findServiceMethodNames(registered, scaffoldService);
-  if (scaffoldMethods != null &&
-      scaffoldMethods.isNotEmpty &&
-      !scaffoldMethods.contains(_capturePreviewMethod)) {
-    throw _UnsupportedFlutterVersionException(
-      'Scaffold service "$scaffoldService" is missing required DTD method: '
-      '$_capturePreviewMethod',
-    );
-  }
-}
-
 Future<void> _closeDtdQuietly(DartToolingDaemon dtd) async {
   try {
-    if (!dtd.isClosed) {
-      await dtd.close();
-    }
+    if (!dtd.isClosed) await dtd.close();
   } on Object {
     // Ignore errors while closing broken or already-closed DTD sockets.
   }
@@ -606,9 +538,7 @@ Set<String>? _findServiceMethodNames(
   String serviceName,
 ) {
   for (final service in registered.clientServices) {
-    if (service.name == serviceName) {
-      return service.methods.keys.toSet();
-    }
+    if (service.name == serviceName) return service.methods.keys.toSet();
   }
   return null;
 }
@@ -616,22 +546,18 @@ Set<String>? _findServiceMethodNames(
 bool _isDtdTransportFailure(Object error, DartToolingDaemon dtd) =>
     dtd.isClosed || error is WebSocketException || error is StateError;
 
-bool _isPreviewServiceOrTransportFailure(Object error, DartToolingDaemon dtd) {
-  if (_isDtdTransportFailure(error, dtd)) return true;
-  if (error is RpcException) {
-    return error.code == RpcErrorCodes.kServiceDisappeared ||
-        error.code == RpcErrorCodes.kMethodNotFound ||
-        error.code == RpcErrorCodes.kConnectionFailed;
-  }
-  return false;
-}
+bool _isPreviewServiceOrTransportFailure(Object error, DartToolingDaemon dtd) =>
+    _isDtdTransportFailure(error, dtd) ||
+    (error is RpcException &&
+        (error.code == RpcErrorCodes.kServiceDisappeared ||
+            error.code == RpcErrorCodes.kMethodNotFound ||
+            error.code == RpcErrorCodes.kConnectionFailed));
 
 bool _isRecoverableSessionFailure(Object error, DartToolingDaemon dtd) {
-  if (_isDtdTransportFailure(error, dtd) ||
-      error is TimeoutException ||
-      error is _DisappearedServiceRpcException) {
+  if (_isDtdTransportFailure(error, dtd) || error is TimeoutException) {
     return true;
   }
+  if (error is _ServiceDisappearedException) return !error.isTransientScaffold;
   if (error is RpcException) {
     if (error.code == RpcErrorCodes.kServiceDisappeared ||
         error.code == RpcErrorCodes.kConnectionFailed) {
@@ -642,13 +568,9 @@ bool _isRecoverableSessionFailure(Object error, DartToolingDaemon dtd) {
       {_rpcFullDataKey: final String full} => full.toLowerCase(),
       _ => '',
     };
-    return lowerMessage.contains(_rpcTimeoutExceptionMarker) ||
-        fullData.contains(_rpcTimeoutExceptionMarker) ||
-        lowerMessage.contains(_rpcConnectionClosedMarker) ||
-        lowerMessage.contains(_rpcClientClosingMarker) ||
-        lowerMessage.contains(_rpcClientClosedMarker) ||
-        fullData.contains(_rpcConnectionClosedMarker) ||
-        fullData.contains(_rpcClientClosedMarker);
+    return _rpcRecoverableMarkers.any(
+      (marker) => lowerMessage.contains(marker) || fullData.contains(marker),
+    );
   }
   return false;
 }
@@ -656,22 +578,18 @@ bool _isRecoverableSessionFailure(Object error, DartToolingDaemon dtd) {
 List<Uri> _parseDtdListOutput(String output) {
   final trimmed = output.trim();
   if (trimmed.isEmpty) return const <Uri>[];
-
   final uris = <Uri>[];
   final seen = <Uri>{};
 
   void addCandidate(String? rawUri) {
     if (rawUri == null || rawUri.isEmpty) return;
     final uri = Uri.tryParse(rawUri);
-    if (uri != null && _isAllowedDtdUri(uri) && seen.add(uri)) {
-      uris.add(uri);
-    }
+    if (uri != null && _isAllowedDtdUri(uri) && seen.add(uri)) uris.add(uri);
   }
 
   if (trimmed.startsWith('[')) {
     try {
-      final decoded = jsonDecode(trimmed);
-      if (decoded is List<Object?>) {
+      if (jsonDecode(trimmed) case final List<Object?> decoded) {
         for (final entry in decoded) {
           if (entry is Map<String, Object?>) {
             addCandidate(
@@ -685,7 +603,6 @@ List<Uri> _parseDtdListOutput(String output) {
       // Fall through to human-readable output parsing.
     }
   }
-
   for (final match in _dtdListWsUriPattern.allMatches(trimmed)) {
     addCandidate(match.group(1));
   }
@@ -702,12 +619,12 @@ Future<void> _tryPopulateWebPreviewUri(
         .call(session.previewService, _getServiceInfoMethod)
         .timeout(rpcTimeout);
     _updateWebPreviewUri(session, info.result);
-  } on RpcException {
-    // Best-effort metadata lookup; leave webPreviewUri unset if unavailable.
-  } on TimeoutException {
-    // Best-effort metadata lookup; leave webPreviewUri unset if unavailable.
   } on Object catch (error) {
-    if (!_isDtdTransportFailure(error, session.dtd)) rethrow;
+    if (error is! RpcException &&
+        error is! TimeoutException &&
+        !_isDtdTransportFailure(error, session.dtd)) {
+      rethrow;
+    }
     // Best-effort metadata lookup; leave webPreviewUri unset if unavailable.
   }
 }
@@ -722,12 +639,11 @@ String? _extractWebPreviewUri(Map<String, Object?> serviceInfo) =>
 String? _sanitizeWebPreviewUri(Object? raw) {
   if (raw is! String || raw.isEmpty) return null;
   final parsed = Uri.tryParse(raw);
-  if (parsed == null ||
-      !parsed.hasAuthority ||
-      (parsed.scheme != _httpScheme && parsed.scheme != _httpsScheme)) {
-    return null;
-  }
-  return raw;
+  return parsed != null &&
+          parsed.hasAuthority &&
+          (parsed.scheme == _httpScheme || parsed.scheme == _httpsScheme)
+      ? raw
+      : null;
 }
 
 void _updateWebPreviewUri(
@@ -741,12 +657,12 @@ void _updateWebPreviewUri(
 }
 
 bool _isAllowedDtdUri(Uri uri) {
-  if (uri.scheme != _wsScheme && uri.scheme != _wssScheme) return false;
-  final host = uri.host;
-  if (host.isEmpty) return false;
-  if (host == _localhostHost) return true;
-  final address = InternetAddress.tryParse(host);
-  return address != null && address.isLoopback;
+  if ((uri.scheme != _wsScheme && uri.scheme != _wssScheme) ||
+      uri.host.isEmpty) {
+    return false;
+  }
+  return uri.host == _localhostHost ||
+      (InternetAddress.tryParse(uri.host)?.isLoopback ?? false);
 }
 
 bool _isWidgetPreviewServiceName(String name) =>
@@ -755,11 +671,9 @@ bool _isWidgetPreviewServiceName(String name) =>
 
 String _derivePrefixedName(String previewService, String targetPrefix) {
   const prefixWithDash = '$_widgetPreviewServicePrefix-';
-  if (previewService.startsWith(prefixWithDash)) {
-    final suffix = previewService.substring(prefixWithDash.length);
-    return '$targetPrefix-$suffix';
-  }
-  return targetPrefix;
+  return previewService.startsWith(prefixWithDash)
+      ? '$targetPrefix-${previewService.substring(prefixWithDash.length)}'
+      : targetPrefix;
 }
 
 String _deriveScaffoldServiceName(String previewService) =>
@@ -767,22 +681,6 @@ String _deriveScaffoldServiceName(String previewService) =>
 
 String _deriveScaffoldStreamName(String previewService) =>
     _derivePrefixedName(previewService, _widgetPreviewScaffoldStreamPrefix);
-
-sealed class _DtdProbeOutcome {
-  const _DtdProbeOutcome();
-}
-
-final class _DtdMatchedSession extends _DtdProbeOutcome {
-  const _DtdMatchedSession(this.session);
-
-  final _ResolvedPreviewSession session;
-}
-
-final class _DtdNoMatch extends _DtdProbeOutcome {
-  const _DtdNoMatch({this.legacyServiceName});
-
-  final String? legacyServiceName;
-}
 
 final class _ResolvedPreviewSession {
   _ResolvedPreviewSession({
@@ -807,25 +705,35 @@ final class _ResolvedPreviewSession {
   bool get ownsProcess => headlessSession != null;
 }
 
-sealed class _WidgetPreviewToolException implements Exception {
-  const _WidgetPreviewToolException();
-}
+final class _UnsupportedFlutterVersionException implements Exception {
+  _UnsupportedFlutterVersionException(String detail)
+    : evictOwnedSession = true,
+      message =
+          'Requires $_minimumFlutterVersion: headless widget preview tools '
+          'require $_minimumFlutterVersion or newer ($detail). Upgrade your '
+          'Flutter SDK to $_minimumFlutterVersion or newer.';
 
-final class _UnsupportedFlutterVersionException
-    extends _WidgetPreviewToolException {
-  const _UnsupportedFlutterVersionException(this.detail);
+  _UnsupportedFlutterVersionException.legacyCollision({
+    required String normalizedRoot,
+    required String serviceName,
+  }) : evictOwnedSession = false,
+       message =
+           'Requires $_minimumFlutterVersion: an active Flutter < 3.50 '
+           'widget-preview session ("$serviceName") is registered on DTD '
+           'without $_getServiceInfoMethod support, and spawning a second '
+           'daemon would collide on "$normalizedRoot/'
+           '$_widgetPreviewDirectoryName". Stop the running IDE or CLI '
+           'widget-preview session first, or upgrade to '
+           '$_minimumFlutterVersion.';
 
-  final String detail;
+  final bool evictOwnedSession;
+  final String message;
 
   @override
-  String toString() =>
-      'Requires $_minimumFlutterVersion: headless widget preview tools '
-      'require $_minimumFlutterVersion or newer ($detail). Upgrade your '
-      'Flutter SDK to $_minimumFlutterVersion or newer.';
+  String toString() => message;
 }
 
-final class _ScaffoldConnectTimeoutException
-    extends _WidgetPreviewToolException {
+final class _ScaffoldConnectTimeoutException implements Exception {
   const _ScaffoldConnectTimeoutException(this.message);
 
   final String message;
@@ -834,41 +742,15 @@ final class _ScaffoldConnectTimeoutException
   String toString() => message;
 }
 
-final class _TransientScaffoldDisappearedException
-    extends _WidgetPreviewToolException {
-  const _TransientScaffoldDisappearedException(this.cause);
-
-  final RpcException cause;
-
-  @override
-  String toString() => cause.toString();
-}
-
-final class _DisappearedServiceRpcException implements Exception {
-  const _DisappearedServiceRpcException(this.cause);
-
-  final RpcException cause;
-
-  @override
-  String toString() => cause.toString();
-}
-
-final class _LegacySessionCollisionException
-    extends _WidgetPreviewToolException {
-  const _LegacySessionCollisionException({
-    required this.normalizedRoot,
-    required this.serviceName,
+final class _ServiceDisappearedException implements Exception {
+  const _ServiceDisappearedException(
+    this.cause, {
+    this.isTransientScaffold = false,
   });
 
-  final String normalizedRoot;
-  final String serviceName;
+  final RpcException cause;
+  final bool isTransientScaffold;
 
   @override
-  String toString() =>
-      'Requires $_minimumFlutterVersion: an active Flutter < 3.50 '
-      'widget-preview session ("$serviceName") is registered on DTD without '
-      '$_getServiceInfoMethod support, and spawning a second daemon would '
-      'collide on "$normalizedRoot/$_widgetPreviewDirectoryName". Stop the '
-      'running IDE or CLI widget-preview session first, or upgrade to '
-      '$_minimumFlutterVersion.';
+  String toString() => cause.toString();
 }

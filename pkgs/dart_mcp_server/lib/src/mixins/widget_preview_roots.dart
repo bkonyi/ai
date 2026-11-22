@@ -10,45 +10,56 @@ const _pubspecYamlFileName = 'pubspec.yaml';
 const _resolutionKey = 'resolution';
 const _workspaceKey = 'workspace';
 
+typedef _ValidatedRoot = ({
+  int activeRootCount,
+  CallToolResult? errorResult,
+  String normalizedRoot,
+  String requestedRoot,
+  String rootUri,
+});
+
+CallToolResult _rootError(
+  String text, [
+  CallToolFailureReason reason = CallToolFailureReason.invalidRootPath,
+]) =>
+    CallToolResult(content: [TextContent(text: text)], isError: true)
+      ..failureReason = reason;
+
+_ValidatedRoot _invalidRootResult(CallToolResult errorResult) => (
+  activeRootCount: 0,
+  errorResult: errorResult,
+  normalizedRoot: '',
+  requestedRoot: '',
+  rootUri: '',
+);
+
+_ValidatedRoot _invalidRoot(
+  String text, [
+  CallToolFailureReason reason = CallToolFailureReason.invalidRootPath,
+]) => _invalidRootResult(_rootError(text, reason));
+
 extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
-  Future<_RootValidationResult> _validateAndNormalizeRoot(
+  Future<_ValidatedRoot> _validateAndNormalizeRoot(
     Map<String, Object?>? arguments,
   ) async {
     final rawRoot = arguments?[ParameterNames.root];
     if (rawRoot != null && rawRoot is! String) {
-      return _InvalidRootResult(
-        CallToolResult(
-          content: [
-            TextContent(
-              text: 'Invalid root configuration: `root` must be a string URI.',
-            ),
-          ],
-          isError: true,
-        )..failureReason = CallToolFailureReason.argumentError,
+      return _invalidRoot(
+        'Invalid root configuration: `root` must be a string URI.',
+        CallToolFailureReason.argumentError,
       );
     }
     if (rawRoot is String && rawRoot.contains('\x00')) {
-      return _InvalidRootResult(
-        CallToolResult(
-          content: [
-            TextContent(
-              text: 'Invalid root: NUL characters are not permitted.',
-            ),
-          ],
-          isError: true,
-        )..failureReason = CallToolFailureReason.invalidRootPath,
-      );
+      return _invalidRoot('Invalid root: NUL characters are not permitted.');
     }
 
     final List<Root> currentKnownRoots;
     try {
       currentKnownRoots = await roots;
     } on Object catch (e) {
-      return _InvalidRootResult(
-        CallToolResult(
-          content: [TextContent(text: 'Failed to retrieve project roots: $e')],
-          isError: true,
-        )..failureReason = CallToolFailureReason.unhandledError,
+      return _invalidRoot(
+        'Failed to retrieve project roots: $e',
+        CallToolFailureReason.unhandledError,
       );
     }
 
@@ -56,12 +67,7 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     if (rawRoot is String) {
       final parsedRootUri = Uri.tryParse(rawRoot);
       if (parsedRootUri == null) {
-        return _InvalidRootResult(
-          CallToolResult(
-            content: [TextContent(text: 'Invalid root URI: $rawRoot')],
-            isError: true,
-          )..failureReason = CallToolFailureReason.invalidRootPath,
-        );
+        return _invalidRoot('Invalid root URI: $rawRoot');
       }
       if (parsedRootUri.scheme == _fileScheme &&
           _tryConvertFileUriToPath(
@@ -69,17 +75,9 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
                 isWindowsStyle: isWindowsStyle,
               ) ==
               null) {
-        return _InvalidRootResult(
-          CallToolResult(
-            content: [
-              TextContent(
-                text:
-                    'Invalid file root URI "$rawRoot": must be an absolute '
-                    'local file URI without query or fragment.',
-              ),
-            ],
-            isError: true,
-          )..failureReason = CallToolFailureReason.invalidRootPath,
+        return _invalidRoot(
+          'Invalid file root URI "$rawRoot": must be an absolute '
+          'local file URI without query or fragment.',
         );
       }
     }
@@ -91,7 +89,7 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
         knownRoots: currentKnownRoots,
       );
       if (validation.errorResult case final error?) {
-        return _InvalidRootResult(error);
+        return _invalidRootResult(error);
       }
       final root = validation.root!;
       final parsedValidatedUri = Uri.tryParse(root.uri);
@@ -102,36 +100,21 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
               isWindowsStyle: isWindowsStyle,
             );
       if (convertedPath == null) {
-        return _InvalidRootResult(
-          CallToolResult(
-            content: [TextContent(text: 'Invalid root URI: ${root.uri}')],
-            isError: true,
-          )..failureReason = CallToolFailureReason.invalidRootPath,
-        );
+        return _invalidRoot('Invalid root URI: ${root.uri}');
       }
       final rawPath = fileSystem.directory(convertedPath).path;
-
-      final withinApprovedRoot = await _isPathWithinKnownRoots(
+      if (!await _isPathWithinKnownRoots(
         isWindowsStyle: isWindowsStyle,
         knownRoots: currentKnownRoots,
         targetPath: rawPath,
         targetUri: root.uri,
-      );
-      if (!withinApprovedRoot) {
-        return _InvalidRootResult(
-          CallToolResult(
-            content: [
-              TextContent(
-                text:
-                    'Invalid root ${root.uri}, must resolve within one of the '
-                    'registered project roots:\n\n'
-                    '${currentKnownRoots.join('\n')}',
-              ),
-            ],
-            isError: true,
-          )..failureReason = CallToolFailureReason.invalidRootPath,
+      )) {
+        return _invalidRoot(
+          'Invalid root ${root.uri}, must resolve within one of the '
+          'registered project roots:\n\n${currentKnownRoots.join('\n')}',
         );
       }
+
       final normalizedPath = _normalizeProjectRoot(rawPath);
       var resolvedRoot = normalizedPath;
       var resolvedRootUri = root.uri;
@@ -151,19 +134,15 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
           resolvedRootUri = candidateWorkspaceUri;
         }
       }
-      return _ValidRootResult(
+      return (
         activeRootCount: currentKnownRoots.length,
+        errorResult: null,
         normalizedRoot: resolvedRoot,
         requestedRoot: normalizedPath,
         rootUri: resolvedRootUri,
       );
     } on FormatException catch (e) {
-      return _InvalidRootResult(
-        CallToolResult(
-          content: [TextContent(text: 'Invalid root URI "$rawRoot": $e')],
-          isError: true,
-        )..failureReason = CallToolFailureReason.invalidRootPath,
-      );
+      return _invalidRoot('Invalid root URI "$rawRoot": $e');
     }
   }
 
@@ -197,22 +176,24 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     return false;
   }
 
-  String _resolvePubWorkspaceRoot(String normalizedDirPath) {
+  YamlMap? _tryReadPubspecYaml(String dirPath) {
     try {
-      final memberPubspec = fileSystem
-          .directory(normalizedDirPath)
+      final file = fileSystem
+          .directory(dirPath)
           .childFile(_pubspecYamlFileName);
-      if (!memberPubspec.existsSync()) {
-        return normalizedDirPath;
-      }
-      final Object? parsedMember = loadYaml(memberPubspec.readAsStringSync());
-      if (parsedMember is! YamlMap ||
-          parsedMember[_resolutionKey] != _workspaceKey) {
-        return normalizedDirPath;
-      }
+      if (!file.existsSync()) return null;
+      final parsed = loadYaml(file.readAsStringSync());
+      return parsed is YamlMap ? parsed : null;
     } on YamlException {
-      return normalizedDirPath;
+      return null;
     } on FileSystemException {
+      return null;
+    }
+  }
+
+  String _resolvePubWorkspaceRoot(String normalizedDirPath) {
+    final memberYaml = _tryReadPubspecYaml(normalizedDirPath);
+    if (memberYaml == null || memberYaml[_resolutionKey] != _workspaceKey) {
       return normalizedDirPath;
     }
 
@@ -220,39 +201,23 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     var current = normalizedDirPath;
     while (true) {
       final parent = fileSystem.path.dirname(current);
-      if (parent == current) {
-        return normalizedDirPath;
-      }
+      if (parent == current) return normalizedDirPath;
       current = parent;
-      try {
-        final ancestorPubspec = fileSystem
-            .directory(current)
-            .childFile(_pubspecYamlFileName);
-        if (!ancestorPubspec.existsSync()) continue;
-        final Object? parsedAncestor = loadYaml(
-          ancestorPubspec.readAsStringSync(),
-        );
-        if (parsedAncestor is! YamlMap) continue;
-        final workspace = parsedAncestor[_workspaceKey];
-        if (workspace is! YamlList || workspace.isEmpty) continue;
+      final workspace = _tryReadPubspecYaml(current)?[_workspaceKey];
+      if (workspace is! YamlList || workspace.isEmpty) continue;
 
-        final relativeSegments = fileSystem.path.split(
-          fileSystem.path.relative(normalizedDirPath, from: current),
-        );
-        for (final entry in workspace) {
-          if (entry is String &&
-              _matchesWorkspaceEntry(
-                entry,
-                relativeSegments,
-                isWindowsStyle: isWindowsStyle,
-              )) {
-            return _resolvePubWorkspaceRoot(_normalizeProjectRoot(current));
-          }
+      final posixRelative = fileSystem.path
+          .split(fileSystem.path.relative(normalizedDirPath, from: current))
+          .join('/');
+      for (final entry in workspace) {
+        if (entry is String &&
+            _matchesWorkspaceEntry(
+              entry,
+              posixRelative,
+              isWindowsStyle: isWindowsStyle,
+            )) {
+          return _resolvePubWorkspaceRoot(_normalizeProjectRoot(current));
         }
-      } on YamlException {
-        continue;
-      } on FileSystemException {
-        continue;
       }
     }
   }
@@ -278,56 +243,30 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     required String normalizedRoot,
   }) {
     if (fileUri == null || fileUri.isEmpty) return null;
+    String resolvedPath;
     if (fileSystem.path.isAbsolute(fileUri)) {
-      return fileSystem
-          .file(_resolveFilesystemFilePath(fileUri))
-          .uri
-          .toString();
-    }
-    final parsed = Uri.tryParse(fileUri);
-    if (parsed != null && parsed.hasScheme && parsed.scheme.length > 1) {
-      if (parsed.scheme != _fileScheme) {
-        return fileUri;
+      resolvedPath = fileUri;
+    } else {
+      final parsed = Uri.tryParse(fileUri);
+      if (parsed != null && parsed.hasScheme && parsed.scheme.length > 1) {
+        if (parsed.scheme != _fileScheme) return fileUri;
+        final targetPath = _tryConvertFileUriToPath(
+          parsed,
+          isWindowsStyle: fileSystem.path.style == p.Style.windows,
+        );
+        if (targetPath == null) return fileUri;
+        resolvedPath = targetPath;
+      } else {
+        resolvedPath = fileSystem.path.join(normalizedRoot, fileUri);
       }
-      final targetPath = _tryConvertFileUriToPath(
-        parsed,
-        isWindowsStyle: fileSystem.path.style == p.Style.windows,
-      );
-      if (targetPath == null) {
-        return fileUri;
-      }
-      return fileSystem
-          .file(_resolveFilesystemFilePath(targetPath))
-          .uri
-          .toString();
     }
     return fileSystem
-        .file(
-          _resolveFilesystemFilePath(
-            fileSystem.path.join(normalizedRoot, fileUri),
-          ),
-        )
+        .file(_resolveFilesystemFilePath(resolvedPath))
         .uri
         .toString();
   }
 
   String _resolveFilesystemFilePath(String path) {
-    try {
-      final directType = fileSystem.typeSync(path, followLinks: true);
-      if (directType == FileSystemEntityType.file) {
-        return fileSystem.path.normalize(
-          fileSystem.file(path).resolveSymbolicLinksSync(),
-        );
-      }
-      if (directType == FileSystemEntityType.directory) {
-        return fileSystem.path.normalize(
-          fileSystem.directory(path).resolveSymbolicLinksSync(),
-        );
-      }
-    } on FileSystemException {
-      // Fall through to ancestor resolution below.
-    }
-
     final normalized = fileSystem.path.normalize(path);
     final remainingSegments = <String>[];
     var current = normalized;
@@ -349,9 +288,7 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
         return normalized;
       }
       final parent = fileSystem.path.dirname(current);
-      if (parent == current) {
-        return normalized;
-      }
+      if (parent == current) return normalized;
       remainingSegments.add(fileSystem.path.basename(current));
       current = parent;
     }
@@ -359,16 +296,20 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
 }
 
 String? _tryConvertFileUriToPath(Uri uri, {required bool isWindowsStyle}) {
-  if (uri.scheme != _fileScheme) return null;
-  if (uri.hasQuery || uri.hasFragment) return null;
-  if (!uri.hasAbsolutePath || uri.path.isEmpty) return null;
-  if (!isWindowsStyle && uri.authority.isNotEmpty) return null;
+  if (uri.scheme != _fileScheme ||
+      uri.hasQuery ||
+      uri.hasFragment ||
+      !uri.hasAbsolutePath ||
+      uri.path.isEmpty ||
+      (!isWindowsStyle && uri.authority.isNotEmpty)) {
+    return null;
+  }
   return uri.toFilePath(windows: isWindowsStyle);
 }
 
 bool _matchesWorkspaceEntry(
   String entry,
-  List<String> relativeSegments, {
+  String posixRelativePath, {
   required bool isWindowsStyle,
 }) {
   final normalized = p.posix.normalize(entry.replaceAll(r'\', '/'));
@@ -377,77 +318,24 @@ bool _matchesWorkspaceEntry(
       p.posix.isAbsolute(normalized)) {
     return false;
   }
-  final patternSegments = p.posix.split(normalized);
-  if (patternSegments.contains('..')) return false;
-  return _matchWorkspaceSegments(
-    patternSegments,
-    0,
-    relativeSegments,
-    0,
-    isWindowsStyle: isWindowsStyle,
-  );
-}
-
-bool _matchWorkspaceSegments(
-  List<String> patternSegments,
-  int pi,
-  List<String> relativeSegments,
-  int ri, {
-  required bool isWindowsStyle,
-}) {
-  while (pi < patternSegments.length) {
-    final pattern = patternSegments[pi];
-    if (pattern == _globstarSegment) {
-      while (pi + 1 < patternSegments.length &&
-          patternSegments[pi + 1] == _globstarSegment) {
-        pi++;
+  final segments = p.posix.split(normalized);
+  if (segments.contains('..')) return false;
+  final pattern = StringBuffer('^');
+  for (var i = 0; i < segments.length; i++) {
+    final seg = segments[i];
+    if (seg == _globstarSegment) {
+      while (i + 1 < segments.length && segments[i + 1] == _globstarSegment) {
+        i++;
       }
-      if (pi == patternSegments.length - 1) return ri < relativeSegments.length;
-      for (var k = ri; k <= relativeSegments.length; k++) {
-        if (_matchWorkspaceSegments(
-          patternSegments,
-          pi + 1,
-          relativeSegments,
-          k,
-          isWindowsStyle: isWindowsStyle,
-        )) {
-          return true;
-        }
-      }
-      return false;
+      pattern.write(i == segments.length - 1 ? '.+' : '(?:.+/)?');
+    } else {
+      pattern.write(seg.split(_globWildcard).map(RegExp.escape).join('[^/]*'));
+      if (i < segments.length - 1) pattern.write('/');
     }
-    if (ri >= relativeSegments.length) return false;
-    final wildcardPattern = RegExp(
-      '^${pattern.split(_globWildcard).map(RegExp.escape).join('.*')}\$',
-      caseSensitive: !isWindowsStyle,
-    );
-    if (!wildcardPattern.hasMatch(relativeSegments[ri])) return false;
-    pi++;
-    ri++;
   }
-  return ri == relativeSegments.length;
-}
-
-sealed class _RootValidationResult {
-  const _RootValidationResult();
-}
-
-final class _ValidRootResult extends _RootValidationResult {
-  const _ValidRootResult({
-    required this.activeRootCount,
-    required this.normalizedRoot,
-    required this.requestedRoot,
-    required this.rootUri,
-  });
-
-  final int activeRootCount;
-  final String normalizedRoot;
-  final String requestedRoot;
-  final String rootUri;
-}
-
-final class _InvalidRootResult extends _RootValidationResult {
-  const _InvalidRootResult(this.errorResult);
-
-  final CallToolResult errorResult;
+  pattern.write(r'$');
+  return RegExp(
+    pattern.toString(),
+    caseSensitive: !isWindowsStyle,
+  ).hasMatch(posixRelativePath);
 }

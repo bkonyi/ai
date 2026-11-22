@@ -12,13 +12,10 @@ const widgetPreviewViewerScriptTail = r'''
     const trimmed = raw.trim();
     if (!trimmed) return null;
     if (/^file:/i.test(trimmed)) return trimmed;
-    const slashNormalized = trimmed.replace(/\\/g, '/');
-    if (/^[A-Za-z]:\//.test(slashNormalized)) {
-      return 'file:///' + slashNormalized.substring(0, 2) + encodePathSegments(slashNormalized.substring(2));
-    }
-    if (slashNormalized.startsWith('//')) return 'file://' + encodePathSegments(slashNormalized.substring(2));
-    if (slashNormalized.startsWith('/')) return 'file://' + encodePathSegments(slashNormalized);
-    return trimmed;
+    const s = trimmed.replace(/\\/g, '/');
+    if (/^[A-Za-z]:\//.test(s)) return 'file:///' + s.substring(0, 2) + encodePathSegments(s.substring(2));
+    if (s.startsWith('//')) return 'file://' + encodePathSegments(s.substring(2));
+    return s.startsWith('/') ? 'file://' + encodePathSegments(s) : trimmed;
   }
 
   function fileUriToPath(raw) {
@@ -27,12 +24,10 @@ const widgetPreviewViewerScriptTail = r'''
     try {
       const parsed = new URL(raw);
       if (parsed.protocol !== 'file:') return raw;
-      let filePath = decodeURIComponent(parsed.pathname || '');
-      if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.substring(1);
-      if (filePath.length > 1 && !/^[A-Za-z]:\/$/.test(filePath) && filePath.endsWith('/')) {
-        filePath = filePath.substring(0, filePath.length - 1);
-      }
-      return filePath || null;
+      let p = decodeURIComponent(parsed.pathname || '');
+      if (/^\/[A-Za-z]:/.test(p)) p = p.substring(1);
+      if (p.length > 1 && !/^[A-Za-z]:\/$/.test(p) && p.endsWith('/')) p = p.slice(0, -1);
+      return p || null;
     } catch (_) {
       return raw;
     }
@@ -46,19 +41,17 @@ const widgetPreviewViewerScriptTail = r'''
   function buildLivePaneUri(baseUri) {
     const projectPath = state.projectPath || fileUriToPath(state.root);
     if (!baseUri || !projectPath) return null;
-    const params = [
-      'root=' + encodeURIComponent(projectPath),
-      'previewId=' + encodeURIComponent(state.previewId || ALL_PREVIEWS_ID),
-      'brightness=' + encodeURIComponent(state.brightness || ''),
-    ];
-    if (hasNonDefaultZoom()) {
-      params.push('zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom)));
+    try {
+      const url = new URL(baseUri);
+      url.searchParams.set('root', projectPath);
+      url.searchParams.set('previewId', state.previewId || ALL_PREVIEWS_ID);
+      url.searchParams.set('brightness', state.brightness || '');
+      if (hasNonDefaultZoom()) url.searchParams.set('zoom', formatEmbedZoom(state.zoom));
+      if (state.selectMode) url.searchParams.set('select', '1');
+      return url.toString().replace(/%2A/gi, '*');
+    } catch (_) {
+      return null;
     }
-    if (state.selectMode) {
-      params.push('select=1');
-    }
-    const sep = baseUri.includes('?') ? (baseUri.endsWith('?') || baseUri.endsWith('&') ? '' : '&') : '?';
-    return baseUri + sep + params.join('&');
   }
 
   function computeLivePreviewUrl() {
@@ -66,49 +59,22 @@ const widgetPreviewViewerScriptTail = r'''
     if (!base) return null;
     try {
       const url = new URL(base);
-      if (!url.pathname.endsWith('/live') && !url.pathname.endsWith('/live/')) {
-        url.pathname = (url.pathname.endsWith('/') ? url.pathname : url.pathname + '/') + 'live';
-      }
+      if (!/\/live\/?$/.test(url.pathname)) url.pathname = url.pathname.replace(/\/?$/, '/live');
       url.search = '';
-      const extraHashParts = [];
-      const hashSource = state.livePreviewUrl || base;
-      const hashIdx = typeof hashSource === 'string' ? hashSource.indexOf('#') : -1;
-      if (hashIdx >= 0) {
-        for (const rawPair of hashSource.substring(hashIdx + 1).split('&')) {
-          if (!rawPair) continue;
-          const eqIdx = rawPair.indexOf('=');
-          const rawKey = eqIdx >= 0 ? rawPair.substring(0, eqIdx) : rawPair;
-          let key = rawKey;
-          try {
-            key = decodeURIComponent(rawKey);
-          } catch (_) {}
-          if (!MANAGED_LIVE_HASH_KEYS.has(key)) extraHashParts.push(rawPair);
-        }
+      const rawHash = (state.livePreviewUrl || base).split('#')[1] || '';
+      const hash = new URLSearchParams();
+      hash.set('embed', '1');
+      hash.set('previewId', state.previewId || ALL_PREVIEWS_ID);
+      if (state.brightness === 'light' || state.brightness === 'dark') hash.set('brightness', state.brightness);
+      if (state.width > 0) hash.set('width', String(state.width));
+      if (state.height > 0) hash.set('height', String(state.height));
+      if (state.textScaleFactor > 0) hash.set('textScale', String(state.textScaleFactor));
+      if (hasNonDefaultZoom()) hash.set('zoom', formatEmbedZoom(state.zoom));
+      if (state.selectMode) hash.set('select', '1');
+      for (const [k, v] of new URLSearchParams(rawHash)) {
+        if (!MANAGED_LIVE_HASH_KEYS.has(k)) hash.append(k, v);
       }
-      const parts = [
-        'embed=1',
-        'previewId=' + encodeURIComponent(state.previewId || ALL_PREVIEWS_ID),
-      ];
-      if (state.brightness === 'light' || state.brightness === 'dark') {
-        parts.push('brightness=' + encodeURIComponent(state.brightness));
-      }
-      if (state.width !== null && state.width > 0) {
-        parts.push('width=' + encodeURIComponent(String(state.width)));
-      }
-      if (state.height !== null && state.height > 0) {
-        parts.push('height=' + encodeURIComponent(String(state.height)));
-      }
-      if (state.textScaleFactor !== null && state.textScaleFactor > 0) {
-        parts.push('textScale=' + encodeURIComponent(String(state.textScaleFactor)));
-      }
-      if (hasNonDefaultZoom()) {
-        parts.push('zoom=' + encodeURIComponent(formatEmbedZoom(state.zoom)));
-      }
-      if (state.selectMode) {
-        parts.push('select=1');
-      }
-      parts.push(...extraHashParts);
-      url.hash = parts.join('&');
+      url.hash = hash.toString().replace(/%2A/gi, '*');
       return url.toString();
     } catch (_) {
       return state.livePreviewUrl || state.webPreviewUri;
@@ -123,20 +89,21 @@ const widgetPreviewViewerScriptTail = r'''
   }
 
   function extractTextBlocks(content) {
-    if (!Array.isArray(content)) return '';
-    return content.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
+    return Array.isArray(content)
+      ? content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
+      : '';
   }
 
   function extractImageBase64FromContent(content) {
-    if (!Array.isArray(content)) return null;
-    const imgBlock = content.find((b) => b && b.type === 'image' && typeof b.data === 'string' && b.data.length > 0);
-    return imgBlock ? imgBlock.data : null;
+    return Array.isArray(content)
+      ? (content.find((b) => b?.type === 'image' && typeof b.data === 'string' && b.data.length > 0)?.data || null)
+      : null;
   }
 
   function collectGalleryDiagnostics(items) {
     const out = [];
     for (const item of items) {
-      if (!item || !Array.isArray(item.diagnostics)) continue;
+      if (!Array.isArray(item?.diagnostics)) continue;
       const label = shortPreviewLabel(item);
       for (const diag of item.diagnostics) {
         if (diag && typeof diag === 'object') out.push({...diag, _previewLabel: label});
@@ -151,9 +118,7 @@ const widgetPreviewViewerScriptTail = r'''
       : {};
     if (typeof args.root === 'string' && args.root) {
       const normalized = normalizeFileRootUri(args.root);
-      if (normalized && state.root && normalized !== state.root) {
-        clearSelections({notifyHost: false});
-      }
+      if (normalized && state.root && normalized !== state.root) clearSelections({notifyHost: false});
       if (normalized) state.root = normalized;
       state.projectPath = fileUriToPath(args.root);
     }
@@ -162,11 +127,11 @@ const widgetPreviewViewerScriptTail = r'''
     } else if (args.previewId !== undefined || (args.root && !state.previewId)) {
       state.previewId = ALL_PREVIEWS_ID;
     }
-    if (parsePositiveNumber(args.width) !== null) state.width = parsePositiveNumber(args.width);
-    if (parsePositiveNumber(args.height) !== null) state.height = parsePositiveNumber(args.height);
-    if (parsePositiveNumber(args.devicePixelRatio) !== null) state.devicePixelRatio = parsePositiveNumber(args.devicePixelRatio);
+    for (const [k, field] of [['width', 'width'], ['height', 'height'], ['devicePixelRatio', 'devicePixelRatio'], ['textScaleFactor', 'textScaleFactor']]) {
+      const parsed = parsePositiveNumber(args[k]);
+      if (parsed !== null) state[field] = parsed;
+    }
     if (args.brightness === 'light' || args.brightness === 'dark') state.brightness = args.brightness;
-    if (parsePositiveNumber(args.textScaleFactor) !== null) state.textScaleFactor = parsePositiveNumber(args.textScaleFactor);
     syncControlsFromState();
     maybeLoadPreviewList();
   }
@@ -179,42 +144,32 @@ const widgetPreviewViewerScriptTail = r'''
 
     if (typeof sc.root === 'string' && sc.root) {
       const nextRoot = normalizeFileRootUri(sc.root);
-      if (nextRoot && state.root && nextRoot !== state.root) {
-        clearSelections({notifyHost: false});
-      }
+      if (nextRoot && state.root && nextRoot !== state.root) clearSelections({notifyHost: false});
       if (/^file:/i.test(sc.root) || !state.root) state.root = nextRoot;
     } else if (state.root) {
       state.root = normalizeFileRootUri(state.root);
     }
-
     if (typeof sc.root === 'string' && sc.root && !/^file:/i.test(sc.root)) state.projectPath = sc.root;
     else if (state.root && !state.projectPath) state.projectPath = fileUriToPath(state.root);
 
-    if (typeof sc.webPreviewUri === 'string' && sc.webPreviewUri) state.webPreviewUri = sc.webPreviewUri;
-    if (typeof sc.livePreviewUrl === 'string' && sc.livePreviewUrl) state.livePreviewUrl = sc.livePreviewUrl;
+    if (sc.webPreviewUri) state.webPreviewUri = sc.webPreviewUri;
+    if (sc.livePreviewUrl) state.livePreviewUrl = sc.livePreviewUrl;
     if (sc.brightness === 'light' || sc.brightness === 'dark') state.brightness = sc.brightness;
-    if (typeof sc.textScaleFactor === 'number' && sc.textScaleFactor > 0) state.textScaleFactor = sc.textScaleFactor;
+    if (sc.textScaleFactor > 0) state.textScaleFactor = sc.textScaleFactor;
 
     const isGalleryResult = Boolean(sc.isGallery) || (sc.previewId === ALL_PREVIEWS_ID && Array.isArray(sc.previews));
     if (isGalleryResult) {
       state.previewId = ALL_PREVIEWS_ID;
-      state.previewName = null;
-      state.renderedWidth = null;
-      state.renderedHeight = null;
-      state.imageBase64 = null;
-      if (typeof sc.width === 'number' && sc.width > 0) state.width = sc.width;
-      if (typeof sc.height === 'number' && sc.height > 0) state.height = sc.height;
-      if (typeof sc.pixelRatio === 'number' && sc.pixelRatio > 0) {
-        state.pixelRatio = sc.pixelRatio;
-        state.devicePixelRatio = sc.pixelRatio;
-      }
+      state.previewName = state.renderedWidth = state.renderedHeight = state.imageBase64 = null;
+      if (sc.width > 0) state.width = sc.width;
+      if (sc.height > 0) state.height = sc.height;
+      if (sc.pixelRatio > 0) state.pixelRatio = state.devicePixelRatio = sc.pixelRatio;
 
       if (typeof sc.compileError === 'string' && sc.compileError) {
         state.compileError = sc.compileError;
         state.gallerySnapshot = null;
         state.diagnostics = Array.isArray(sc.diagnostics) ? sc.diagnostics : [];
-        state.hasErrors = true;
-        state.diagnosticsExpanded = true;
+        state.hasErrors = state.diagnosticsExpanded = true;
       } else {
         state.compileError = null;
         const galleryItems = Array.isArray(sc.previews)
@@ -239,53 +194,40 @@ const widgetPreviewViewerScriptTail = r'''
       renderDiagnostics();
       renderStage();
       if (state.compileError) setStatus('Compile error in widget previews.', true);
-      else if (!state.gallerySnapshot || state.gallerySnapshot.items.length === 0) setStatus('No widget previews found.');
-      else if (state.hasErrors) {
-        setStatus('Rendered ' + state.gallerySnapshot.totalCount + ' previews (' + state.gallerySnapshot.errorCount + ' with issues). Click any card to inspect.');
-      } else {
-        setStatus('Showing all ' + state.gallerySnapshot.totalCount + ' previews. Click any card to inspect.');
-      }
+      else if (!state.gallerySnapshot?.items.length) setStatus('No widget previews found.');
+      else if (state.hasErrors) setStatus('Rendered ' + state.gallerySnapshot.totalCount + ' previews (' + state.gallerySnapshot.errorCount + ' with issues). Click any card to inspect.');
+      else setStatus('Showing all ' + state.gallerySnapshot.totalCount + ' previews. Click any card to inspect.');
       if (state.compileError) maybeLoadPreviewList();
       return;
     }
 
     const prevPreviewId = state.previewId;
-    if (typeof sc.previewId === 'string' && sc.previewId) state.previewId = sc.previewId;
+    if (sc.previewId) state.previewId = sc.previewId;
     if (typeof sc.name === 'string') state.previewName = sc.name;
     else if (state.previewId !== prevPreviewId) state.previewName = null;
     state.renderedWidth = typeof sc.renderedWidth === 'number' ? sc.renderedWidth : null;
     state.renderedHeight = typeof sc.renderedHeight === 'number' ? sc.renderedHeight : null;
-    state.pixelRatio = typeof sc.pixelRatio === 'number' && sc.pixelRatio > 0 ? sc.pixelRatio : 1;
-
-    const base64 = typeof sc.imageBase64 === 'string' && sc.imageBase64.length > 0
-      ? sc.imageBase64
-      : extractImageBase64FromContent(result.content);
-    state.imageBase64 = base64 || null;
-
+    state.pixelRatio = sc.pixelRatio > 0 ? sc.pixelRatio : 1;
+    state.imageBase64 = sc.imageBase64 || extractImageBase64FromContent(result.content) || null;
     state.diagnostics = Array.isArray(sc.diagnostics) ? sc.diagnostics : [];
     state.hasErrors = Boolean(sc.hasErrors ?? result.isError);
-    if (typeof sc.compileError === 'string' && sc.compileError) {
-      state.compileError = sc.compileError;
-    } else if (result.isError && !state.imageBase64 && state.diagnostics.length === 0) {
-      state.compileError = extractTextBlocks(result.content) || 'Failed to render widget preview.';
-    } else {
-      state.compileError = null;
-    }
+    state.compileError = sc.compileError
+      ? sc.compileError
+      : (result.isError && !state.imageBase64 && !state.diagnostics.length
+          ? (extractTextBlocks(result.content) || 'Failed to render widget preview.')
+          : null);
 
     if (state.gallerySnapshot && state.gallerySnapshot.overrideKey === currentOverrideKey() && !state.compileError) {
       const cached = state.gallerySnapshot.items.find((it) => (it.previewId || it.id) === state.previewId);
       if (cached) {
-        cached.imageDeferred = false;
-        cached.captureSkipped = false;
+        cached.imageDeferred = cached.captureSkipped = false;
         if (state.imageBase64) cached.imageBase64 = state.imageBase64;
         if (state.renderedWidth !== null) cached.renderedWidth = state.renderedWidth;
         if (state.renderedHeight !== null) cached.renderedHeight = state.renderedHeight;
         cached.pixelRatio = state.pixelRatio;
         cached.diagnostics = state.diagnostics;
         cached.hasErrors = state.hasErrors;
-        state.gallerySnapshot.errorCount = state.gallerySnapshot.items.filter(
-          (p) => p && (p.hasErrors || p.hasError),
-        ).length;
+        state.gallerySnapshot.errorCount = state.gallerySnapshot.items.filter((p) => p && (p.hasErrors || p.hasError)).length;
         state.gallerySnapshot.id = nextGallerySnapshotId++;
       }
     }
@@ -295,33 +237,30 @@ const widgetPreviewViewerScriptTail = r'''
     syncControlsFromState();
     renderDiagnostics();
     renderStage();
-    setStatus(
-      state.hasErrors ? 'Rendered with issues.' : 'Drag to select regions or click to pin points.',
-      state.hasErrors && !state.imageBase64,
-    );
+    setStatus(state.hasErrors ? 'Rendered with issues.' : 'Drag to select regions or click to pin points.', state.hasErrors && !state.imageBase64);
     maybeLoadPreviewList();
+  }
+
+  function finishViewSwitch(statusMsg, isErr = false) {
+    if (state.webPreviewUri || state.livePreviewUrl) state.livePreviewUrl = computeLivePreviewUrl();
+    syncControlsFromState();
+    renderDiagnostics();
+    renderStage();
+    setStatus(statusMsg, isErr);
   }
 
   function restoreGalleryFromSnapshot() {
     const snap = state.gallerySnapshot;
     if (!snap) return;
     state.previewId = ALL_PREVIEWS_ID;
-    state.previewName = null;
-    state.renderedWidth = null;
-    state.renderedHeight = null;
-    state.imageBase64 = null;
-    state.compileError = null;
+    state.previewName = state.renderedWidth = state.renderedHeight = state.imageBase64 = state.compileError = null;
     state.diagnostics = collectGalleryDiagnostics(snap.items);
     state.hasErrors = snap.errorCount > 0;
     state.diagnosticsExpanded = false;
     if (snap.items.some((it) => it && (it.imageDeferred || it.captureSkipped) && !it.imageBase64)) {
       state.renderedGallerySnapshotId = 0;
     }
-    if (state.webPreviewUri || state.livePreviewUrl) state.livePreviewUrl = computeLivePreviewUrl();
-    syncControlsFromState();
-    renderDiagnostics();
-    renderStage();
-    setStatus(
+    finishViewSwitch(
       state.hasErrors
         ? 'Showing all ' + snap.totalCount + ' previews (' + snap.errorCount + ' with issues). Click any card to inspect.'
         : 'Showing all ' + snap.totalCount + ' previews. Click any card to inspect.',
@@ -333,17 +272,13 @@ const widgetPreviewViewerScriptTail = r'''
     state.previewName = typeof cached.name === 'string' ? cached.name : null;
     state.renderedWidth = typeof cached.renderedWidth === 'number' ? cached.renderedWidth : null;
     state.renderedHeight = typeof cached.renderedHeight === 'number' ? cached.renderedHeight : null;
-    state.pixelRatio = typeof cached.pixelRatio === 'number' && cached.pixelRatio > 0 ? cached.pixelRatio : 1;
-    state.imageBase64 = typeof cached.imageBase64 === 'string' && cached.imageBase64 ? cached.imageBase64 : null;
+    state.pixelRatio = cached.pixelRatio > 0 ? cached.pixelRatio : 1;
+    state.imageBase64 = cached.imageBase64 || null;
     state.diagnostics = Array.isArray(cached.diagnostics) ? cached.diagnostics : [];
     state.hasErrors = Boolean(cached.hasErrors || cached.hasError);
     state.compileError = null;
     state.diagnosticsExpanded = Boolean(state.hasErrors && state.diagnostics.length > 0);
-    if (state.webPreviewUri || state.livePreviewUrl) state.livePreviewUrl = computeLivePreviewUrl();
-    syncControlsFromState();
-    renderDiagnostics();
-    renderStage();
-    setStatus(
+    finishViewSwitch(
       state.hasErrors
         ? 'Rendered with issues. Click "All Previews" to return to gallery.'
         : 'Drag to select regions or click "All Previews" for gallery.',
@@ -375,17 +310,14 @@ const widgetPreviewViewerScriptTail = r'''
       }
     }
     state.previewId = nextPreviewId;
-    const matched = state.previews.find((p) => p && p.id === nextPreviewId);
-    state.previewName = matched && typeof matched.name === 'string' ? matched.name : null;
+    state.previewName = state.previews.find((p) => p?.id === nextPreviewId)?.name || null;
     rerenderPreview({sync: false});
   }
 
   async function maybeLoadPreviewList() {
-    if (!state.initialized || !state.hostCapabilities?.serverTools) return;
-    if (isGalleryMode() && !state.toolResultReceived) return;
+    if (!state.initialized || !state.hostCapabilities?.serverTools || (isGalleryMode() && !state.toolResultReceived)) return;
     const targetRoot = normalizeFileRootUri(state.root);
     if (!targetRoot || state.loadedPreviewsForRoot === targetRoot) return;
-
     state.loadedPreviewsForRoot = targetRoot;
     try {
       const result = await sendRequest('tools/call', {
@@ -396,11 +328,8 @@ const widgetPreviewViewerScriptTail = r'''
       let previews = result?.structuredContent?.previews;
       if (!Array.isArray(previews) && Array.isArray(result?.content)) {
         const lastLine = extractTextBlocks(result.content).trim().split('\n').pop();
-        if (lastLine && lastLine.startsWith('{')) {
-          try {
-            const parsed = JSON.parse(lastLine);
-            if (Array.isArray(parsed?.previews)) previews = parsed.previews;
-          } catch (_) {}
+        if (lastLine?.startsWith('{')) {
+          try { previews = JSON.parse(lastLine)?.previews; } catch (_) {}
         }
       }
       if (Array.isArray(previews)) {
@@ -414,18 +343,17 @@ const widgetPreviewViewerScriptTail = r'''
 
   function buildRenderArguments(targetRoot, previewId, sync) {
     const args = {root: targetRoot, previewId, includeImage: true, sync: Boolean(sync)};
-    if (state.width !== null && state.width > 0) args.width = state.width;
-    if (state.height !== null && state.height > 0) args.height = state.height;
-    if (state.devicePixelRatio !== null && state.devicePixelRatio > 0) args.devicePixelRatio = state.devicePixelRatio;
+    if (state.width > 0) args.width = state.width;
+    if (state.height > 0) args.height = state.height;
+    if (state.devicePixelRatio > 0) args.devicePixelRatio = state.devicePixelRatio;
     if (state.brightness === 'light' || state.brightness === 'dark') args.brightness = state.brightness;
-    if (state.textScaleFactor !== null && state.textScaleFactor > 0) args.textScaleFactor = state.textScaleFactor;
+    if (state.textScaleFactor > 0) args.textScaleFactor = state.textScaleFactor;
     return args;
   }
 
   async function rerenderPreview({sync = false} = {}) {
     const targetRoot = normalizeFileRootUri(state.root);
     if (!state.initialized || !state.hostCapabilities?.serverTools || !targetRoot || !state.previewId) return;
-
     const seq = ++state.renderSeq;
     if (isGalleryMode() || sync) state.galleryLazyEpoch++;
     state.rendering = true;
@@ -433,22 +361,26 @@ const widgetPreviewViewerScriptTail = r'''
     syncControlsFromState();
     renderStage();
     setStatus(sync ? 'Syncing and reloading previews...' : (isGalleryMode() ? 'Rendering all previews...' : 'Rendering preview...'));
-
-    const args = buildRenderArguments(targetRoot, state.previewId, sync);
     try {
-      const result = await sendRequest('tools/call', {name: 'render_widget_preview', arguments: args});
+      const result = await sendRequest('tools/call', {
+        name: 'render_widget_preview',
+        arguments: buildRenderArguments(targetRoot, state.previewId, sync),
+      });
       if (seq !== state.renderSeq) return;
-      state.rendering = false;
-      state.syncing = false;
+      state.rendering = state.syncing = false;
       applyToolResult(result);
     } catch (err) {
       if (seq !== state.renderSeq) return;
-      state.rendering = false;
-      state.syncing = false;
+      state.rendering = state.syncing = false;
       syncControlsFromState();
       renderStage();
       setStatus('Render failed: ' + (err?.message || String(err)), true);
     }
+  }
+
+  function triggerOverrideRerender() {
+    clearSelections({notifyHost: true});
+    rerenderPreview({sync: false});
   }
 
   previewSelect.addEventListener('change', () => selectPreviewTarget(previewSelect.value));
@@ -457,8 +389,7 @@ const widgetPreviewViewerScriptTail = r'''
   function selectBrightness(nextBrightness) {
     if (state.brightness === nextBrightness) return;
     state.brightness = nextBrightness;
-    clearSelections({notifyHost: true});
-    rerenderPreview({sync: false});
+    triggerOverrideRerender();
   }
   themeLightBtn.addEventListener('click', () => selectBrightness('light'));
   themeDarkBtn.addEventListener('click', () => selectBrightness('dark'));
@@ -466,15 +397,12 @@ const widgetPreviewViewerScriptTail = r'''
   viewportSelect.addEventListener('change', () => {
     const val = viewportSelect.value;
     if (val === 'default') {
-      state.width = null;
-      state.height = null;
-      clearSelections({notifyHost: true});
-      rerenderPreview({sync: false});
+      state.width = state.height = null;
+      triggerOverrideRerender();
     } else if (Object.prototype.hasOwnProperty.call(VIEWPORT_PRESETS, val)) {
       state.width = VIEWPORT_PRESETS[val].width;
       state.height = VIEWPORT_PRESETS[val].height;
-      clearSelections({notifyHost: true});
-      rerenderPreview({sync: false});
+      triggerOverrideRerender();
     } else {
       widthInput.focus();
     }
@@ -485,15 +413,13 @@ const widgetPreviewViewerScriptTail = r'''
     if (w === state.width && h === state.height) return;
     state.width = w;
     state.height = h;
-    clearSelections({notifyHost: true});
-    rerenderPreview({sync: false});
+    triggerOverrideRerender();
   }
-  widthInput.addEventListener('change', applyCustomDimensions);
-  heightInput.addEventListener('change', applyCustomDimensions);
   for (const input of [widthInput, heightInput]) {
-    input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
+    input.addEventListener('change', applyCustomDimensions);
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
         applyCustomDimensions();
       }
     });
@@ -503,8 +429,7 @@ const widgetPreviewViewerScriptTail = r'''
     const scale = parsePositiveNumber(textScaleSelect.value);
     if (scale === state.textScaleFactor) return;
     state.textScaleFactor = scale;
-    clearSelections({notifyHost: true});
-    rerenderPreview({sync: false});
+    triggerOverrideRerender();
   });
 
   function applyZoom(nextZoom) {
@@ -513,9 +438,7 @@ const widgetPreviewViewerScriptTail = r'''
       : null;
     if (state.zoom === normalized) return;
     state.zoom = normalized;
-    if (state.webPreviewUri || state.livePreviewUrl) {
-      state.livePreviewUrl = computeLivePreviewUrl();
-    }
+    if (state.webPreviewUri || state.livePreviewUrl) state.livePreviewUrl = computeLivePreviewUrl();
     syncZoomUI();
     updateCapabilityUI();
     renderStage();
@@ -523,33 +446,18 @@ const widgetPreviewViewerScriptTail = r'''
 
   function resetZoom() {
     if (!canZoomStage()) return;
-    if (isGalleryMode()) {
-      applyZoom(null);
-    } else if (state.zoom === null) {
-      applyZoom(1);
-    } else {
-      applyZoom(null);
-    }
+    applyZoom(!isGalleryMode() && state.zoom === null ? 1 : null);
   }
 
   function stepZoom(direction) {
     if (!canZoomStage()) return;
-    let base;
+    let base = 1.0;
     if (state.zoom !== null) {
       base = state.zoom;
-    } else if (isGalleryMode()) {
-      base = 1.0;
-    } else {
-      const wrapRect = imageWrap.getBoundingClientRect();
-      const rect = previewImg.getBoundingClientRect();
-      const boxWidth = rect.width > 0 ? rect.width : wrapRect.width;
-      if (boxWidth > 0 && typeof state.renderedWidth === 'number' && state.renderedWidth > 0) {
-        base = boxWidth / state.renderedWidth;
-      } else if (typeof state.renderedHeight === 'number' && state.renderedHeight > 0) {
-        base = Math.min(1, MAX_PREVIEW_IMAGE_HEIGHT_PX / state.renderedHeight);
-      } else {
-        base = 1.0;
-      }
+    } else if (!isGalleryMode()) {
+      const boxWidth = previewImg.getBoundingClientRect().width || imageWrap.getBoundingClientRect().width;
+      if (boxWidth > 0 && state.renderedWidth > 0) base = boxWidth / state.renderedWidth;
+      else if (state.renderedHeight > 0) base = Math.min(1, MAX_PREVIEW_IMAGE_HEIGHT_PX / state.renderedHeight);
     }
     const next = direction > 0
       ? Math.floor(base / ZOOM_STEP + ZOOM_EPSILON) * ZOOM_STEP + ZOOM_STEP
@@ -560,7 +468,6 @@ const widgetPreviewViewerScriptTail = r'''
   zoomOutBtn.addEventListener('click', () => stepZoom(-1));
   zoomResetBtn.addEventListener('click', resetZoom);
   zoomInBtn.addEventListener('click', () => stepZoom(1));
-
   selectModeBtn.addEventListener('click', () => {
     setSelectMode(!state.selectMode);
     setStatus(state.selectMode ? 'Selection mode enabled. Drag on previews to select regions.' : 'Selection mode disabled.');
@@ -568,16 +475,12 @@ const widgetPreviewViewerScriptTail = r'''
 
   let wheelZoomDelta = 0, lastWheelZoomMs = 0;
   stageEl.addEventListener('wheel', (event) => {
-    if (!event.ctrlKey && !event.metaKey) return;
-    if (!canZoomStage()) return;
+    if ((!event.ctrlKey && !event.metaKey) || !canZoomStage()) return;
     event.preventDefault();
     if (event.deltaY === 0) return;
     const now = Date.now();
-    const dy = event.deltaMode === 1
-      ? event.deltaY * WHEEL_ZOOM_THRESHOLD_PX
-      : (event.deltaMode === 2 ? event.deltaY * 100 : event.deltaY);
-    if (now - lastWheelZoomMs > WHEEL_ZOOM_RESET_MS ||
-        (wheelZoomDelta !== 0 && Math.sign(dy) !== Math.sign(wheelZoomDelta))) {
+    const dy = event.deltaMode === 1 ? event.deltaY * WHEEL_ZOOM_THRESHOLD_PX : (event.deltaMode === 2 ? event.deltaY * 100 : event.deltaY);
+    if (now - lastWheelZoomMs > WHEEL_ZOOM_RESET_MS || (wheelZoomDelta !== 0 && Math.sign(dy) !== Math.sign(wheelZoomDelta))) {
       wheelZoomDelta = 0;
     }
     lastWheelZoomMs = now;
@@ -590,41 +493,17 @@ const widgetPreviewViewerScriptTail = r'''
 
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
-      if (cancelActiveDrag()) {
-        event.preventDefault();
-        return;
-      }
-      if (state.selectMode) {
-        event.preventDefault();
-        setSelectMode(false);
-        setStatus('Selection mode disabled.');
-        return;
-      }
-      if (state.selections.length > 0) {
-        event.preventDefault();
-        clearSelections({notifyHost: true});
-        setStatus('Cleared selections.');
-        return;
-      }
+      if (cancelActiveDrag()) { event.preventDefault(); return; }
+      if (state.selectMode) { event.preventDefault(); setSelectMode(false); setStatus('Selection mode disabled.'); return; }
+      if (state.selections.length > 0) { event.preventDefault(); clearSelections({notifyHost: true}); setStatus('Cleared selections.'); }
       return;
     }
     if (event.altKey) return;
-    const target = event.target;
-    if (target && typeof target === 'object') {
-      const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
-    }
-    if (!canZoomStage()) return;
-    if (event.key === '+' || event.key === '=') {
-      event.preventDefault();
-      stepZoom(1);
-    } else if (event.key === '-' || event.key === '_') {
-      event.preventDefault();
-      stepZoom(-1);
-    } else if (event.key === '0') {
-      event.preventDefault();
-      resetZoom();
-    }
+    const tag = event.target?.tagName?.toUpperCase() || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable || !canZoomStage()) return;
+    if (event.key === '+' || event.key === '=') { event.preventDefault(); stepZoom(1); }
+    else if (event.key === '-' || event.key === '_') { event.preventDefault(); stepZoom(-1); }
+    else if (event.key === '0') { event.preventDefault(); resetZoom(); }
   });
 
   syncBtn.addEventListener('click', async () => {
@@ -655,34 +534,42 @@ const widgetPreviewViewerScriptTail = r'''
 
   pinNoteInput.addEventListener('input', syncSelectionActionButtons);
   pinNoteInput.addEventListener('change', syncSelectionActionButtons);
-  pinNoteInput.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter') return;
-    event.preventDefault();
-    if (!pinNoteInput.value.trim()) return;
-    submitSelectionMessage();
+  pinNoteInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      if (pinNoteInput.value.trim()) submitSelectionMessage();
+    }
   });
-
   pinClearBtn.addEventListener('click', () => {
     clearSelections({notifyHost: true});
     setStatus('Cleared selections.');
   });
 
+  async function attachSelectionsToHost(selectionsSnapshot) {
+    const savedOk = await saveSelectionsBestEffort(selectionsSnapshot);
+    if (state.hostCapabilities?.updateModelContext) {
+      await sendRequest('ui/update-model-context', {
+        content: buildSelectionContextBlocks(selectionsSnapshot, savedOk),
+      });
+      state.contextAttached = true;
+    }
+    return savedOk;
+  }
+
   attachBtn.addEventListener('click', async () => {
     if (state.selections.length === 0 || !state.hostCapabilities?.updateModelContext || state.attaching || state.sending) return;
-    const selectionsSnapshot = state.selections.map((s) => ({...s}));
+    const snapshot = state.selections.map((s) => ({...s}));
     state.attaching = true;
     syncSelectionActionButtons();
     try {
-      const savedOk = await saveSelectionsBestEffort(selectionsSnapshot);
-      const contextBlocks = buildSelectionContextBlocks(selectionsSnapshot, savedOk);
-      await sendRequest('ui/update-model-context', {content: contextBlocks});
-      state.contextAttached = true;
-      const rangeLabel = selectionsSnapshot.length === 1 ? '#1' : '#1..#' + selectionsSnapshot.length;
-      if (state.hostCapabilities?.serverTools && !savedOk) {
-        setStatus('Attached ' + rangeLabel + ' text only (failed to save selection resource).', true);
-      } else {
-        setStatus('Attached ' + rangeLabel + ' to chat');
-      }
+      const savedOk = await attachSelectionsToHost(snapshot);
+      const rangeLabel = snapshot.length === 1 ? '#1' : '#1..#' + snapshot.length;
+      setStatus(
+        state.hostCapabilities?.serverTools && !savedOk
+          ? 'Attached ' + rangeLabel + ' text only (failed to save selection resource).'
+          : 'Attached ' + rangeLabel + ' to chat',
+        Boolean(state.hostCapabilities?.serverTools && !savedOk),
+      );
     } catch (err) {
       setStatus('Failed to attach context: ' + (err?.message || String(err)), true);
     } finally {
@@ -694,20 +581,12 @@ const widgetPreviewViewerScriptTail = r'''
   async function submitSelectionMessage() {
     const userNote = pinNoteInput.value.trim();
     if (!userNote || state.selections.length === 0 || !state.hostCapabilities?.message || state.sending || state.attaching) return;
-    const selectionsSnapshot = state.selections.map((s) => ({...s}));
+    const snapshot = state.selections.map((s) => ({...s}));
     state.sending = true;
     syncSelectionActionButtons();
     try {
-      const savedOk = await saveSelectionsBestEffort(selectionsSnapshot);
-      if (state.hostCapabilities?.updateModelContext) {
-        const contextBlocks = buildSelectionContextBlocks(selectionsSnapshot, savedOk);
-        await sendRequest('ui/update-model-context', {content: contextBlocks});
-        state.contextAttached = true;
-      }
-      const res = await sendRequest('ui/message', {
-        role: 'user',
-        content: [{type: 'text', text: userNote}],
-      });
+      await attachSelectionsToHost(snapshot);
+      const res = await sendRequest('ui/message', {role: 'user', content: [{type: 'text', text: userNote}]});
       if (!res?.isError) {
         state.selections = [];
         state.contextAttached = false;
@@ -727,26 +606,7 @@ const widgetPreviewViewerScriptTail = r'''
   askBtn.addEventListener('click', submitSelectionMessage);
 
   function isUnsupportedMethodError(err) {
-    if (!err) return false;
-    if (err.code === -32601) return true;
-    const msg = typeof err.message === 'string' ? err.message : String(err);
-    return /method not found|not supported|unsupported|unknown method/i.test(msg);
-  }
-
-  async function openLiveUrl() {
-    const targetLiveUrl = state.livePreviewUrl || state.webPreviewUri;
-    if (!targetLiveUrl) {
-      setStatus('Live preview URL unavailable.', true);
-      return;
-    }
-    try {
-      const linkResult = await sendRequest('ui/open-link', {url: targetLiveUrl});
-      if (!linkResult?.isError) {
-        setStatus('Opened live preview in browser.');
-        return;
-      }
-    } catch (_) {}
-    setStatusWithUrl('Live preview: ', targetLiveUrl, false);
+    return Boolean(err && (err.code === -32601 || /method not found|not supported|unsupported|unknown method/i.test(err.message || String(err))));
   }
 
   async function openLivePreview() {
@@ -756,10 +616,7 @@ const widgetPreviewViewerScriptTail = r'''
         const paneUri = buildLivePaneUri(LIVE_PANE_RPC.uri);
         if (paneUri) {
           try {
-            const result = await sendRequest(LIVE_PANE_RPC.method, {
-              ...(LIVE_PANE_RPC.params || {}),
-              uri: paneUri,
-            });
+            const result = await sendRequest(LIVE_PANE_RPC.method, {...(LIVE_PANE_RPC.params || {}), uri: paneUri});
             if (!result?.isError) {
               setStatus('Opened live 60fps preview.');
               return;
@@ -772,7 +629,19 @@ const widgetPreviewViewerScriptTail = r'''
           }
         }
       }
-      await openLiveUrl();
+      const targetLiveUrl = state.livePreviewUrl || state.webPreviewUri;
+      if (!targetLiveUrl) {
+        setStatus('Live preview URL unavailable.', true);
+        return;
+      }
+      try {
+        const linkResult = await sendRequest('ui/open-link', {url: targetLiveUrl});
+        if (!linkResult?.isError) {
+          setStatus('Opened live preview in browser.');
+          return;
+        }
+      } catch (_) {}
+      setStatusWithUrl('Live preview: ', targetLiveUrl, false);
     } finally {
       updateCapabilityUI();
     }
@@ -783,7 +652,6 @@ const widgetPreviewViewerScriptTail = r'''
     if (window.parent && window.parent !== window && event.source && event.source !== window.parent) return;
     const msg = event.data;
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
-
     if (msg.id !== undefined && msg.id !== null && !msg.method) {
       const pending = pendingRequests.get(msg.id);
       if (!pending) return;
@@ -798,52 +666,33 @@ const widgetPreviewViewerScriptTail = r'''
       }
       return;
     }
-
     if (typeof msg.method !== 'string') return;
     if (msg.id !== undefined && msg.id !== null) {
-      switch (msg.method) {
-        case 'ping':
-          sendResponse(msg.id, {});
-          break;
-        case 'ui/resource-teardown':
-          clearInitialResultTimer();
-          state.galleryLazyEpoch++;
-          resizeObserver.disconnect();
-          if (resizeRaf) {
-            cancelAnimationFrame(resizeRaf);
-            resizeRaf = 0;
-          }
-          sendResponse(msg.id, {});
-          break;
-        default:
-          sendErrorResponse(msg.id, -32601, 'Method not found: ' + msg.method);
-          break;
+      if (msg.method === 'ping') sendResponse(msg.id, {});
+      else if (msg.method === 'ui/resource-teardown') {
+        clearInitialResultTimer();
+        state.galleryLazyEpoch++;
+        resizeObserver.disconnect();
+        if (resizeRaf) { cancelAnimationFrame(resizeRaf); resizeRaf = 0; }
+        sendResponse(msg.id, {});
+      } else {
+        sendErrorResponse(msg.id, -32601, 'Method not found: ' + msg.method);
       }
       return;
     }
-
     switch (msg.method) {
-      case 'ui/notifications/host-context-changed':
-        applyHostContext(msg.params);
-        break;
-      case 'ui/notifications/tool-input':
-        applyToolInput(msg.params);
-        break;
-      case 'ui/notifications/tool-result':
-        applyToolResult(msg.params);
-        break;
+      case 'ui/notifications/host-context-changed': applyHostContext(msg.params); break;
+      case 'ui/notifications/tool-input': applyToolInput(msg.params); break;
+      case 'ui/notifications/tool-result': applyToolResult(msg.params); break;
       case 'ui/notifications/tool-cancelled':
         clearInitialResultTimer();
         state.renderSeq++;
         state.galleryLazyEpoch++;
         state.sizeReportingReady = true;
-        state.rendering = false;
-        state.syncing = false;
+        state.rendering = state.syncing = false;
         syncControlsFromState();
         renderStage();
         setStatus(msg.params?.reason ? 'Preview cancelled: ' + msg.params.reason : 'Preview cancelled.', true);
-        break;
-      default:
         break;
     }
   });
@@ -855,8 +704,8 @@ const widgetPreviewViewerScriptTail = r'''
         appCapabilities: {},
         protocolVersion: PROTOCOL_VERSION,
       });
-      state.hostCapabilities = (result && result.hostCapabilities) || {};
-      if (result && result.hostContext) applyHostContext(result.hostContext);
+      state.hostCapabilities = result?.hostCapabilities || {};
+      if (result?.hostContext) applyHostContext(result.hostContext);
       state.initialized = true;
       sendNotification('ui/notifications/initialized', {});
       updateCapabilityUI();
@@ -883,40 +732,28 @@ const widgetPreviewViewerScriptTail = r'''
     }
   }
 
-  let copyIdTimer = 0;
+  let copyIdTimer = 0, activeCurtainPointerId = null;
   function syncCopyIdUI() {
     const canCopy = !isGalleryMode() && Boolean(state.previewId && state.previewId !== ALL_PREVIEWS_ID);
     copyIdBtn.hidden = !canCopy;
-    if (!canCopy) return;
-    if (!copyIdTimer) {
-      const shortName = state.previewId.split('::').pop() || state.previewId;
-      copyIdBtn.textContent = shortName;
+    if (canCopy && !copyIdTimer) {
+      copyIdBtn.textContent = state.previewId.split('::').pop() || state.previewId;
       copyIdBtn.title = 'Copy previewId: ' + state.previewId;
     }
   }
 
-  let activeCurtainPointerId = null;
   function syncCompareUI() {
-    const prevSrc = !isGalleryMode() &&
-      state.previewId &&
-      state.previewId !== ALL_PREVIEWS_ID &&
-      state.previousPreviewId === state.previewId
+    const prevSrc = !isGalleryMode() && state.previewId && state.previewId !== ALL_PREVIEWS_ID && state.previousPreviewId === state.previewId
       ? state.previousSrc
       : null;
     const hasPrev = Boolean(prevSrc && state.imageBase64);
     compareBtn.hidden = !hasPrev;
-    if (!hasPrev) {
-      state.compareMode = false;
-    }
+    if (!hasPrev) state.compareMode = false;
     const active = hasPrev && state.compareMode;
     compareBtn.classList.toggle('active', active);
     compareBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
     stageCanvas.classList.toggle('compare-active', active);
-    compareBar.hidden = !active;
-    comparePaneBefore.hidden = !active;
-    previewImgBefore.hidden = !active;
-    compareLabelAfter.hidden = !active;
-    compareCurtain.hidden = !active;
+    compareBar.hidden = comparePaneBefore.hidden = previewImgBefore.hidden = compareLabelAfter.hidden = compareCurtain.hidden = !active;
     if (active) {
       if (previewImgBefore.getAttribute('src') !== prevSrc) previewImgBefore.src = prevSrc;
       const afterW = state.lastCommittedWidth || 0, afterH = state.lastCommittedHeight || 0;
@@ -933,17 +770,13 @@ const widgetPreviewViewerScriptTail = r'''
         }
         previewImgBefore.style.width = (prevW / compW) * 100 + '%';
         previewImgBefore.style.height = (prevH / compH) * 100 + '%';
-        const afterWidthPct = (afterW / compW) * 100 + '%';
-        const afterHeightPct = (afterH / compH) * 100 + '%';
-        previewImg.style.width = afterWidthPct;
-        previewImg.style.height = afterHeightPct;
+        const afterWidthPct = (afterW / compW) * 100 + '%', afterHeightPct = (afterH / compH) * 100 + '%';
+        previewImg.style.width = selectionLayer.style.width = afterWidthPct;
+        previewImg.style.height = selectionLayer.style.height = afterHeightPct;
         previewImg.style.maxWidth = 'none';
         previewImg.style.maxHeight = 'none';
         previewImg.style.removeProperty('aspect-ratio');
-        selectionLayer.style.right = 'auto';
-        selectionLayer.style.bottom = 'auto';
-        selectionLayer.style.width = afterWidthPct;
-        selectionLayer.style.height = afterHeightPct;
+        selectionLayer.style.right = selectionLayer.style.bottom = 'auto';
       }
       const pct = Math.round(Math.max(0, Math.min(100, state.comparePercent)) * 100) / 100;
       const rightInset = Math.round((100 - pct) * 100) / 100;
@@ -953,20 +786,13 @@ const widgetPreviewViewerScriptTail = r'''
       compareSlider.value = String(pct);
     } else {
       activeCurtainPointerId = null;
-      stageCanvas.style.removeProperty('height');
-      stageCanvas.style.removeProperty('aspect-ratio');
+      for (const prop of ['height', 'aspect-ratio']) stageCanvas.style.removeProperty(prop);
       comparePaneBefore.style.removeProperty('clip-path');
       comparePaneAfter.style.removeProperty('clip-path');
       previewImgBefore.removeAttribute('src');
-      previewImgBefore.style.removeProperty('width');
-      previewImgBefore.style.removeProperty('height');
-      selectionLayer.style.removeProperty('right');
-      selectionLayer.style.removeProperty('bottom');
-      selectionLayer.style.removeProperty('width');
-      selectionLayer.style.removeProperty('height');
-      if (!isGalleryMode() && state.imageBase64) {
-        applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
-      }
+      for (const prop of ['width', 'height']) previewImgBefore.style.removeProperty(prop);
+      for (const prop of ['right', 'bottom', 'width', 'height']) selectionLayer.style.removeProperty(prop);
+      if (!isGalleryMode() && state.imageBase64) applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
     }
   }
 
@@ -984,17 +810,10 @@ const widgetPreviewViewerScriptTail = r'''
     activeCurtainPointerId = ev.pointerId;
     setComparePercentFromClientX(ev.clientX);
   });
-  compareCurtain.addEventListener('mousedown', (ev) => ev.stopPropagation());
-  compareCurtain.addEventListener('click', (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-  });
+  compareCurtain.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
   window.addEventListener('pointermove', (ev) => {
     if (activeCurtainPointerId === null || ev.pointerId !== activeCurtainPointerId) return;
-    if (ev.buttons === 0) {
-      endCurtainDrag(ev);
-      return;
-    }
+    if (ev.buttons === 0) { endCurtainDrag(ev); return; }
     setComparePercentFromClientX(ev.clientX);
   });
   function endCurtainDrag(ev) {
@@ -1011,18 +830,13 @@ const widgetPreviewViewerScriptTail = r'''
     navigator.clipboard?.writeText(state.previewId).catch(() => {});
     clearTimeout(copyIdTimer);
     copyIdBtn.textContent = 'Copied!';
-    copyIdTimer = setTimeout(() => {
-      copyIdTimer = 0;
-      syncCopyIdUI();
-    }, 1200);
+    copyIdTimer = setTimeout(() => { copyIdTimer = 0; syncCopyIdUI(); }, 1200);
   });
-
   compareBtn.addEventListener('click', () => {
     state.compareMode = !state.compareMode;
     syncCompareUI();
     reportSizeChanged();
   });
-
   compareSlider.addEventListener('input', () => {
     state.comparePercent = Number(compareSlider.value);
     syncCompareUI();

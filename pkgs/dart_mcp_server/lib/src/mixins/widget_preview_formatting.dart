@@ -15,9 +15,7 @@ String? _buildLivePreviewUrl({
   double? textScaleFactor,
   double? width,
 }) {
-  if (webPreviewUri == null || webPreviewUri.isEmpty) {
-    return null;
-  }
+  if (webPreviewUri == null || webPreviewUri.isEmpty) return null;
   final parsedWebUri = Uri.tryParse(webPreviewUri);
   if (parsedWebUri == null ||
       !parsedWebUri.hasAuthority ||
@@ -37,48 +35,40 @@ String? _buildLivePreviewUrl({
     port: parsedWebUri.hasPort ? parsedWebUri.port : null,
     path: livePath,
   );
+  String fmtNum(double v) => v == v.toInt() ? '${v.toInt()}' : '$v';
   final fragmentParts = <String>[
     _embedFragmentParam,
     '${ParameterNames.previewId}=${Uri.encodeComponent(previewId)}',
     if (brightness == _brightnessLight || brightness == _brightnessDark)
       '${ParameterNames.brightness}=${Uri.encodeComponent(brightness!)}',
     if (width != null && width.isFinite && width > 0)
-      '${ParameterNames.width}=${_formatCompactDouble(width)}',
+      '${ParameterNames.width}=${fmtNum(width)}',
     if (height != null && height.isFinite && height > 0)
-      '${ParameterNames.height}=${_formatCompactDouble(height)}',
+      '${ParameterNames.height}=${fmtNum(height)}',
     if (textScaleFactor != null &&
         textScaleFactor.isFinite &&
         textScaleFactor > 0)
-      '$_textScaleFragmentKey=${_formatCompactDouble(textScaleFactor)}',
+      '$_textScaleFragmentKey=${fmtNum(textScaleFactor)}',
   ];
   return '$baseUri#${fragmentParts.join('&')}';
-}
-
-String _formatCompactDouble(double value) {
-  final intValue = value.toInt();
-  return value == intValue ? '$intValue' : '$value';
 }
 
 String? _stripDataUriPrefix(String? imageBase64) {
   if (imageBase64 == null) return null;
   final commaIndex = imageBase64.indexOf(',');
-  if (commaIndex != -1 && imageBase64.startsWith(_dataUriPrefix)) {
-    return imageBase64.substring(commaIndex + 1);
-  }
-  return imageBase64;
+  return commaIndex != -1 && imageBase64.startsWith(_dataUriPrefix)
+      ? imageBase64.substring(commaIndex + 1)
+      : imageBase64;
 }
 
 bool _hasBlockingBuildOrLayoutError(List<Map<String, Object?>> diagnostics) =>
-    diagnostics.any((diagnostic) {
-      final phase = diagnostic[_phaseKey];
-      return phase == _buildPhase || phase == _layoutPhase;
-    });
+    diagnostics.any(
+      (d) => d[_phaseKey] == _buildPhase || d[_phaseKey] == _layoutPhase,
+    );
 
 bool _diagnosticsHaveErrors(List<Map<String, Object?>> diagnostics) =>
     diagnostics.any(
-      (diagnostic) =>
-          (diagnostic[_severityKey] as String? ?? _severityError) ==
-          _severityError,
+      (d) => (d[_severityKey] as String? ?? _severityError) == _severityError,
     );
 
 Map<String, Object?> _buildGalleryErrorItem({
@@ -124,22 +114,18 @@ String _formatGallerySummaryText({
   required List<Map<String, Object?>> items,
   required int skippedCount,
 }) {
-  if (items.isEmpty) {
-    return 'No widget previews found.';
-  }
+  if (items.isEmpty) return 'No widget previews found.';
   final cleanCount = items.length - errorCount - skippedCount;
   final skippedSuffix = skippedCount > 0 ? ', $skippedCount skipped' : '';
   final deferredSuffix = deferredCount > 0
       ? ', $deferredCount thumbnail(s) deferred to viewer'
       : '';
-  final lines = <String>[
-    'Rendered ${items.length} widget '
-        'preview${items.length == 1 ? '' : 's'} '
+  return [
+    'Rendered ${items.length} widget preview${items.length == 1 ? '' : 's'} '
         '($cleanCount clean, $errorCount with errors'
         '$skippedSuffix$deferredSuffix):',
     for (final item in items) _formatGalleryItemLine(item),
-  ];
-  return lines.join('\n');
+  ].join('\n');
 }
 
 String _formatGalleryItemLine(Map<String, Object?> item) {
@@ -151,10 +137,7 @@ String _formatGalleryItemLine(Map<String, Object?> item) {
   final group = item[_groupKey] as String?;
   final renderedWidth = item[_renderedWidthKey] as num?;
   final renderedHeight = item[_renderedHeightKey] as num?;
-  final captureSkipped = item[_captureSkippedKey] as bool? ?? false;
-  final hasErrors = item[_hasErrorsKey] as bool? ?? false;
   final diagnostics = _extractMapList(item[_diagnosticsKey]);
-
   final meta = <String>[
     if (name != null && name.isNotEmpty) '"$name"',
     if (group != null && group.isNotEmpty) 'group: $group',
@@ -162,20 +145,9 @@ String _formatGalleryItemLine(Map<String, Object?> item) {
       '${renderedWidth}x$renderedHeight',
   ];
   final metaSuffix = meta.isEmpty ? '' : ' (${meta.join(', ')})';
-  if (captureSkipped) {
+  if (item[_captureSkippedKey] == true) {
     return '- `$previewId`$metaSuffix: not captured '
         '(gallery time budget exceeded; render individually)';
-  }
-  if (!hasErrors) {
-    if (diagnostics.isEmpty) {
-      return '- `$previewId`$metaSuffix: ok';
-    }
-    final firstSummary = diagnostics.first[_summaryKey] as String?;
-    final detail = firstSummary != null && firstSummary.isNotEmpty
-        ? ' - $firstSummary'
-        : '';
-    return '- `$previewId`$metaSuffix: ok '
-        '(${diagnostics.length} warning(s))$detail';
   }
   final firstSummary = diagnostics.isNotEmpty
       ? diagnostics.first[_summaryKey] as String?
@@ -183,8 +155,14 @@ String _formatGalleryItemLine(Map<String, Object?> item) {
   final detail = firstSummary != null && firstSummary.isNotEmpty
       ? ' - $firstSummary'
       : '';
-  return '- `$previewId`$metaSuffix: error '
-      '(${diagnostics.length} diagnostic(s))$detail';
+  if (item[_hasErrorsKey] == true) {
+    return '- `$previewId`$metaSuffix: error '
+        '(${diagnostics.length} diagnostic(s))$detail';
+  }
+  return diagnostics.isEmpty
+      ? '- `$previewId`$metaSuffix: ok'
+      : '- `$previewId`$metaSuffix: ok '
+            '(${diagnostics.length} warning(s))$detail';
 }
 
 String _formatPreviewListText(List<Map<String, Object?>> previews) {
@@ -200,14 +178,13 @@ import 'package:flutter/widget_previews.dart';
 Widget previewMyWidget() => const MyWidget();
 ```''';
   }
-  final lines = <String>[
+  return [
     'Found ${previews.length} widget '
         'preview${previews.length == 1 ? '' : 's'}:',
     for (final preview in previews) _formatPreviewEntryLine(preview),
     '',
     jsonEncode({_previewsKey: previews}),
-  ];
-  return lines.join('\n');
+  ].join('\n');
 }
 
 String _formatPreviewEntryLine(Map<String, Object?> preview) {
@@ -217,21 +194,18 @@ String _formatPreviewEntryLine(Map<String, Object?> preview) {
   final width = preview[ParameterNames.width] as num?;
   final height = preview[ParameterNames.height] as num?;
   final brightness = preview[ParameterNames.brightness] as String?;
-  final hasError = preview[_hasErrorKey] as bool? ?? false;
   final errorMessage = preview[_errorMessageKey] as String?;
-
   final details = <String>[
     if (name != null && name.isNotEmpty) '"$name"',
     if (group != null && group.isNotEmpty) 'group: $group',
     if (width != null && height != null) '${width}x$height',
     if (brightness != null && brightness.isNotEmpty) brightness,
-    if (hasError)
+    if (preview[_hasErrorKey] == true)
       errorMessage != null && errorMessage.isNotEmpty
           ? 'ERROR: $errorMessage'
           : 'ERROR',
   ];
-  final suffix = details.isEmpty ? '' : ' (${details.join(', ')})';
-  return '- `$id`$suffix';
+  return details.isEmpty ? '- `$id`' : '- `$id` (${details.join(', ')})';
 }
 
 String _formatCaptureSummaryText({
@@ -250,7 +224,7 @@ String _formatCaptureSummaryText({
       : diagnostics.isNotEmpty
       ? 'ok (${diagnostics.length} warning(s))'
       : 'ok';
-  final lines = <String>[
+  return <String>[
     'Preview: `$previewId`$nameSuffix',
     if (renderedWidth != null && renderedHeight != null)
       'Size: ${renderedWidth}x$renderedHeight'
@@ -259,61 +233,51 @@ String _formatCaptureSummaryText({
     if (unchangedFromPrevious == true) 'Visual: unchanged from previous render',
     if (diagnostics.isNotEmpty) ...[
       'Diagnostics:',
-      for (final diagnostic in diagnostics)
-        '- [${diagnostic[_phaseKey] ?? 'unknown'}/'
-            '${diagnostic[_kindKey] ?? 'unknown'}'
-            '${diagnostic[_severityKey] == _severityWarning ? ' (warning)' //
-                  : ''}'
-            '] ${diagnostic[_summaryKey] ?? jsonEncode(diagnostic)}',
+      for (final d in diagnostics)
+        '- [${d[_phaseKey] ?? 'unknown'}/${d[_kindKey] ?? 'unknown'}'
+            '${d[_severityKey] == _severityWarning ? ' (warning)' : ''}] '
+            '${d[_summaryKey] ?? jsonEncode(d)}',
       jsonEncode(diagnostics),
     ],
-  ];
-  return lines.join('\n');
+  ].join('\n');
 }
 
 CallToolResult _errorResultFromException(
   Object error, {
   required String context,
 }) {
-  switch (error) {
-    case _UnsupportedFlutterVersionException() ||
-        _LegacySessionCollisionException():
-      return CallToolResult(
-        isError: true,
-        content: [Content.text(text: '$error')],
-      )..failureReason = CallToolFailureReason.wrappedServiceIssue;
-    case _TransientScaffoldDisappearedException(:final cause) ||
-        _DisappearedServiceRpcException(:final cause):
-      return CallToolResult(
-        isError: true,
-        content: [
-          Content.text(text: 'RPC error (${cause.code}): ${cause.message}'),
-        ],
-      )..failureReason = CallToolFailureReason.rpcError;
-    case final RpcException rpcError:
-      return CallToolResult(
-        isError: true,
-        content: [
-          Content.text(
-            text: 'RPC error (${rpcError.code}): ${rpcError.message}',
-          ),
-        ],
-      )..failureReason = CallToolFailureReason.rpcError;
-    default:
-      final reason = switch (error) {
-        TimeoutException() ||
-        _ScaffoldConnectTimeoutException() => CallToolFailureReason.timeout,
-        ProcessException() => CallToolFailureReason.processException,
-        WebSocketException() => CallToolFailureReason.webSocketException,
-        ArgumentError() => CallToolFailureReason.argumentError,
-        _HeadlessStartupException() => CallToolFailureReason.nonZeroExitCode,
-        _ => CallToolFailureReason.unhandledError,
-      };
-      return CallToolResult(
-        isError: true,
-        content: [Content.text(text: '$context: $error')],
-      )..failureReason = reason;
+  if (error is _UnsupportedFlutterVersionException) {
+    return CallToolResult(
+      isError: true,
+      content: [Content.text(text: '$error')],
+    )..failureReason = CallToolFailureReason.wrappedServiceIssue;
   }
+  final rpcCause = switch (error) {
+    _ServiceDisappearedException(:final cause) => cause,
+    final RpcException rpcError => rpcError,
+    _ => null,
+  };
+  if (rpcCause != null) {
+    return CallToolResult(
+      isError: true,
+      content: [
+        Content.text(text: 'RPC error (${rpcCause.code}): ${rpcCause.message}'),
+      ],
+    )..failureReason = CallToolFailureReason.rpcError;
+  }
+  final reason = switch (error) {
+    TimeoutException() ||
+    _ScaffoldConnectTimeoutException() => CallToolFailureReason.timeout,
+    ProcessException() => CallToolFailureReason.processException,
+    WebSocketException() => CallToolFailureReason.webSocketException,
+    ArgumentError() => CallToolFailureReason.argumentError,
+    _HeadlessStartupException() => CallToolFailureReason.nonZeroExitCode,
+    _ => CallToolFailureReason.unhandledError,
+  };
+  return CallToolResult(
+    isError: true,
+    content: [Content.text(text: '$context: $error')],
+  )..failureReason = reason;
 }
 
 CallToolResult _externalSessionUnresponsiveResult({

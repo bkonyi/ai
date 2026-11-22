@@ -175,12 +175,11 @@ base mixin WidgetPreviewSupport
     implements ProcessManagerSupport, SdkSupport, FileSystemSupport {
   final _headlessSessions = <String, _HeadlessPreviewSession>{};
   final _pendingHeadlessSessions = <String, Future<_HeadlessPreviewSession>>{};
-  final _selectionSnapshotsByRootKey =
-      <String, _StoredPreviewSelectionSnapshot>{};
+  final _selectionSnapshotsByRootKey = <String, _StoredSelectionSnapshot>{};
   final _startingAttempts = <String, _StartingHeadlessAttempt>{};
   final _previousImageSignatures = <String, (int length, int hash)>{};
   String? _lastSelectionRootKey;
-  _StoredPreviewSelectionSnapshot? _unscopedSelectionSnapshot;
+  _StoredSelectionSnapshot? _unscopedSelectionSnapshot;
   bool _isShuttingDown = false;
 
   Iterable<DartToolingDaemon> get _connectedDtds => connectedDtds;
@@ -549,26 +548,20 @@ base mixin WidgetPreviewSupport
   }
 
   Future<CallToolResult> _listWidgetPreviews(CallToolRequest request) async {
-    final int activeRootCount;
-    final String normalizedRoot;
-    final String requestedRoot;
-    switch (await _validateAndNormalizeRoot(request.arguments)) {
-      case _InvalidRootResult(:final errorResult):
-        return errorResult;
-      case _ValidRootResult(
-        activeRootCount: final rootCount,
-        normalizedRoot: final resolvedRoot,
-        requestedRoot: final resolvedRequestedRoot,
-      ):
-        activeRootCount = rootCount;
-        normalizedRoot = resolvedRoot;
-        requestedRoot = resolvedRequestedRoot;
-    }
+    final (
+      :activeRootCount,
+      :errorResult,
+      :normalizedRoot,
+      :requestedRoot,
+      rootUri: _,
+    ) = await _validateAndNormalizeRoot(
+      request.arguments,
+    );
+    if (errorResult != null) return errorResult;
 
     final args = request.arguments ?? const <String, Object?>{};
-    final rawFileUri = args[ParameterNames.fileUri] as String?;
     final resolvedFileUri = _normalizeOptionalFileUri(
-      rawFileUri,
+      args[ParameterNames.fileUri] as String?,
       normalizedRoot: requestedRoot,
     );
     final sync = args[ParameterNames.sync] as bool? ?? true;
@@ -614,18 +607,20 @@ base mixin WidgetPreviewSupport
         activeRootCount: activeRootCount,
       );
       return await operation(session);
-    } on _WidgetPreviewToolException catch (e) {
-      if (e is _UnsupportedFlutterVersionException &&
-          session != null &&
-          session.ownsProcess) {
+    } on _UnsupportedFlutterVersionException catch (e) {
+      if (e.evictOwnedSession && session != null && session.ownsProcess) {
         await _evictSession(rootKey, session);
       }
+      return _errorResultFromException(e, context: context);
+    } on _ScaffoldConnectTimeoutException catch (e) {
       return _errorResultFromException(e, context: context);
     } on Object catch (error, stackTrace) {
       final failedSession = session;
       if (failedSession == null ||
           !_isRecoverableSessionFailure(error, failedSession.dtd)) {
-        log(LoggingLevel.error, '$context: $error\n$stackTrace');
+        if (error is! _ServiceDisappearedException) {
+          log(LoggingLevel.error, '$context: $error\n$stackTrace');
+        }
         return _errorResultFromException(error, context: context);
       }
 
@@ -648,7 +643,8 @@ base mixin WidgetPreviewSupport
         } on Object catch (retryError, retryStack) {
           if (respawnedSession != null &&
               (_isRecoverableSessionFailure(retryError, respawnedSession.dtd) ||
-                  retryError is _UnsupportedFlutterVersionException)) {
+                  (retryError is _UnsupportedFlutterVersionException &&
+                      retryError.evictOwnedSession))) {
             await _evictSession(rootKey, respawnedSession);
           }
           log(
@@ -678,14 +674,19 @@ base mixin WidgetPreviewSupport
           );
         }
         return await operation(reprobedSession);
-      } on _WidgetPreviewToolException catch (e) {
+      } on _UnsupportedFlutterVersionException catch (e) {
+        return _errorResultFromException(e, context: context);
+      } on _ScaffoldConnectTimeoutException catch (e) {
         return _errorResultFromException(e, context: context);
       } on Object catch (retryError, retryStack) {
-        log(
-          LoggingLevel.error,
-          '$context failed after external DTD re-probe: '
-          '$retryError\n$retryStack',
-        );
+        if (retryError is! _ServiceDisappearedException ||
+            !retryError.isTransientScaffold) {
+          log(
+            LoggingLevel.error,
+            '$context failed after external DTD re-probe: '
+            '$retryError\n$retryStack',
+          );
+        }
         if (reprobedSession == null ||
             _isRecoverableSessionFailure(retryError, reprobedSession.dtd)) {
           return _externalSessionUnresponsiveResult(
@@ -708,13 +709,16 @@ base mixin WidgetPreviewSupport
   }
 
   Future<CallToolResult> _stopWidgetPreview(CallToolRequest request) async {
-    final String normalizedRoot;
-    switch (await _validateAndNormalizeRoot(request.arguments)) {
-      case _InvalidRootResult(:final errorResult):
-        return errorResult;
-      case _ValidRootResult(normalizedRoot: final resolvedRoot):
-        normalizedRoot = resolvedRoot;
-    }
+    final (
+      :errorResult,
+      :normalizedRoot,
+      activeRootCount: _,
+      requestedRoot: _,
+      rootUri: _,
+    ) = await _validateAndNormalizeRoot(
+      request.arguments,
+    );
+    if (errorResult != null) return errorResult;
 
     final rootKey = _rootCacheKey(normalizedRoot);
     _previousImageSignatures.removeWhere((k, _) => k.startsWith('$rootKey|'));

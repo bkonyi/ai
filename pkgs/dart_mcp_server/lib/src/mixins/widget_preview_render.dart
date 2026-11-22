@@ -6,21 +6,16 @@ part of 'widget_preview.dart';
 
 extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
   Future<CallToolResult> _renderWidgetPreview(CallToolRequest request) async {
-    final int activeRootCount;
-    final String normalizedRoot;
-    final String rootUri;
-    switch (await _validateAndNormalizeRoot(request.arguments)) {
-      case _InvalidRootResult(:final errorResult):
-        return errorResult;
-      case _ValidRootResult(
-        activeRootCount: final rootCount,
-        normalizedRoot: final resolvedRoot,
-        rootUri: final resolvedUri,
-      ):
-        activeRootCount = rootCount;
-        normalizedRoot = resolvedRoot;
-        rootUri = resolvedUri;
-    }
+    final (
+      :activeRootCount,
+      :errorResult,
+      :normalizedRoot,
+      :rootUri,
+      requestedRoot: _,
+    ) = await _validateAndNormalizeRoot(
+      request.arguments,
+    );
+    if (errorResult != null) return errorResult;
 
     final args = request.arguments ?? const <String, Object?>{};
     final rawPreviewId = args[ParameterNames.previewId] as String?;
@@ -39,8 +34,10 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
         ?.toDouble();
     final includeImage = args[ParameterNames.includeImage] as bool? ?? true;
     final sync = args[ParameterNames.sync] as bool? ?? true;
-    final rawPumpMs = (args[ParameterNames.pumpMs] as num?)?.toInt();
-    final pumpMs = rawPumpMs?.clamp(0, _maxPumpMs);
+    final pumpMs = (args[ParameterNames.pumpMs] as num?)?.toInt().clamp(
+      0,
+      _maxPumpMs,
+    );
     final variants = switch (args[ParameterNames.variants]) {
       final List<Object?> rawList => [
         for (final item in rawList)
@@ -91,11 +88,8 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
               webPreviewUri: session.webPreviewUri,
               width: width,
             );
-            final errorCount =
-                switch (syncResponse.result[_errorPreviewCountKey]) {
-                  final int count => count,
-                  _ => 1,
-                };
+            final rawErrCount = syncResponse.result[_errorPreviewCountKey];
+            final errorCount = rawErrCount is int ? rawErrCount : 1;
             return CallToolResult(
                 isError: true,
                 content: [Content.text(text: compileError)],
@@ -110,9 +104,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
                   ParameterNames.textScaleFactor: ?textScaleFactor,
                   _compileSuccessKey: false,
                   _compileErrorKey: compileError,
-                  if (syncResponse.result[_errorPreviewCountKey]
-                      case final int count)
-                    _errorPreviewCountKey: count,
+                  if (rawErrCount is int) _errorPreviewCountKey: rawErrCount,
                   _hasErrorsKey: true,
                   _diagnosticsKey: [
                     {
@@ -142,7 +134,6 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             devicePixelRatio: devicePixelRatio,
             height: height,
             includeImage: includeImage,
-            normalizedRoot: normalizedRoot,
             pumpMs: pumpMs,
             rootUri: rootUri,
             session: session,
@@ -176,29 +167,23 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
 
         for (final variant in captureVariants) {
           final variantBrightness = switch (variant) {
-            _brightnessLight => _brightnessLight,
-            _brightnessDark => _brightnessDark,
+            _brightnessLight || _brightnessDark => variant,
             _ => brightness,
           };
-          final variantTextScale = switch (variant) {
-            _largeTextVariant => _largeTextScaleFactor,
-            _ => textScaleFactor,
-          };
-          final captureResponse = await _callScaffoldService(
+          final variantTextScale = variant == _largeTextVariant
+              ? _largeTextScaleFactor
+              : textScaleFactor;
+          final result = await _callCapturePreview(
             session,
-            _capturePreviewMethod,
-            params: {
-              ParameterNames.previewId: targetPreviewId,
-              ParameterNames.width: ?width,
-              ParameterNames.height: ?height,
-              _pixelRatioKey: ?devicePixelRatio,
-              ParameterNames.brightness: ?variantBrightness,
-              ParameterNames.textScaleFactor: ?variantTextScale,
-              ParameterNames.includeImage: includeImage,
-              ParameterNames.pumpMs: ?pumpMs,
-            },
+            brightness: variantBrightness,
+            devicePixelRatio: devicePixelRatio,
+            height: height,
+            includeImage: includeImage,
+            previewId: targetPreviewId,
+            pumpMs: pumpMs,
+            textScaleFactor: variantTextScale,
+            width: width,
           );
-          final result = captureResponse.result;
           resolvedPreviewId =
               (result[ParameterNames.previewId] as String?) ??
               resolvedPreviewId;
@@ -223,14 +208,12 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
           final entryDiagnostics = variant == null
               ? rawDiagnostics
               : [
-                  for (final diagnostic in rawDiagnostics)
+                  for (final d in rawDiagnostics)
                     {
-                      ...diagnostic,
+                      ...d,
                       _variantKey: variant,
                       _summaryKey:
-                          '[$variant] '
-                          '${diagnostic[_summaryKey] ?? //
-                              jsonEncode(diagnostic)}',
+                          '[$variant] ${d[_summaryKey] ?? jsonEncode(d)}',
                     },
                 ];
           final entryHasErrors =
@@ -252,13 +235,14 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             );
             if (!isMultiVariant) {
               singleImageBase64 = resolvedImage;
-              unchangedFromPrevious = _recordAndCheckUnchangedImage(
-                key:
-                    '${_rootCacheKey(normalizedRoot)}|$resolvedPreviewId|'
-                    '${entryBrightness ?? ''}|${entryTextScale ?? ''}|'
-                    '${width ?? ''}|${height ?? ''}',
-                imageBase64: resolvedImage,
-              );
+              final sigKey =
+                  '${_rootCacheKey(normalizedRoot)}|$resolvedPreviewId|'
+                  '${entryBrightness ?? ''}|${entryTextScale ?? ''}|'
+                  '${width ?? ''}|${height ?? ''}';
+              final nextSig = (resolvedImage.length, resolvedImage.hashCode);
+              unchangedFromPrevious =
+                  _previousImageSignatures[sigKey] == nextSig;
+              _previousImageSignatures[sigKey] = nextSig;
             }
           }
           if (variant != null) {
@@ -338,14 +322,32 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
     );
   }
 
-  bool _recordAndCheckUnchangedImage({
-    required String imageBase64,
-    required String key,
-  }) {
-    final nextSig = (imageBase64.length, imageBase64.hashCode);
-    final prevSig = _previousImageSignatures[key];
-    _previousImageSignatures[key] = nextSig;
-    return prevSig == nextSig;
+  Future<Map<String, Object?>> _callCapturePreview(
+    _ResolvedPreviewSession session, {
+    required String? brightness,
+    required double? devicePixelRatio,
+    required double? height,
+    required bool includeImage,
+    required String previewId,
+    required int? pumpMs,
+    required double? textScaleFactor,
+    required double? width,
+  }) async {
+    final response = await _callScaffoldService(
+      session,
+      _capturePreviewMethod,
+      params: {
+        ParameterNames.previewId: previewId,
+        ParameterNames.width: ?width,
+        ParameterNames.height: ?height,
+        _pixelRatioKey: ?devicePixelRatio,
+        ParameterNames.brightness: ?brightness,
+        ParameterNames.textScaleFactor: ?textScaleFactor,
+        ParameterNames.includeImage: includeImage,
+        ParameterNames.pumpMs: ?pumpMs,
+      },
+    );
+    return response.result;
   }
 
   Future<CallToolResult> _renderWidgetPreviewGallery({
@@ -353,7 +355,6 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
     required double? devicePixelRatio,
     required double? height,
     required bool includeImage,
-    required String normalizedRoot,
     required int? pumpMs,
     required String rootUri,
     required _ResolvedPreviewSession session,
@@ -369,10 +370,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
       params: {ParameterNames.sync: false},
     );
     final previews = _extractMapList(listResponse.result[_previewsKey]);
-    final hasCapturablePreviews = previews.any(
-      (entry) => entry[_hasErrorKey] != true,
-    );
-    if (hasCapturablePreviews) {
+    if (previews.any((entry) => entry[_hasErrorKey] != true)) {
       await _ensureScaffoldReady(session, sync: sync);
     }
 
@@ -422,7 +420,6 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
       if (entryId.isEmpty) {
         errorCount++;
         hasRpcError = true;
-        const missingIdSummary = 'Preview entry is missing an ID.';
         galleryItems.add(
           _buildGalleryErrorItem(
             functionName: functionName,
@@ -431,7 +428,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             kind: _rpcErrorKind,
             name: entryName,
             phase: _capturePhase,
-            summary: missingIdSummary,
+            summary: 'Preview entry is missing an ID.',
           ),
         );
         continue;
@@ -439,9 +436,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
 
       if (galleryStopwatch.elapsed >= galleryCaptureTimeout) {
         skippedCount++;
-        if (includeImage) {
-          deferredCount++;
-        }
+        if (includeImage) deferredCount++;
         galleryItems.add({
           _idKey: entryId,
           ParameterNames.previewId: entryId,
@@ -460,42 +455,26 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
 
       try {
         final shouldRequestImage = includeImage && !imageBudgetExhausted;
-        final captureResponse = await _callScaffoldService(
+        final result = await _callCapturePreview(
           session,
-          _capturePreviewMethod,
-          params: {
-            ParameterNames.previewId: entryId,
-            ParameterNames.width: ?width,
-            ParameterNames.height: ?height,
-            _pixelRatioKey: ?devicePixelRatio,
-            ParameterNames.brightness: ?brightness,
-            ParameterNames.textScaleFactor: ?textScaleFactor,
-            ParameterNames.includeImage: shouldRequestImage,
-            ParameterNames.pumpMs: ?pumpMs,
-          },
+          brightness: brightness,
+          devicePixelRatio: devicePixelRatio,
+          height: height,
+          includeImage: shouldRequestImage,
+          previewId: entryId,
+          pumpMs: pumpMs,
+          textScaleFactor: textScaleFactor,
+          width: width,
         );
-        final result = captureResponse.result;
         final resolvedPreviewId =
             (result[ParameterNames.previewId] as String?) ?? entryId;
-        final name = (result[ParameterNames.name] as String?) ?? entryName;
         final renderedWidth = (result[_renderedWidthKey] as num?)?.toDouble();
         final renderedHeight = (result[_renderedHeightKey] as num?)?.toDouble();
-        final pixelRatio = (result[_pixelRatioKey] as num?)?.toDouble();
-        final resolvedBrightness =
-            (result[ParameterNames.brightness] as String?) ??
-            brightness ??
-            (entry[ParameterNames.brightness] as String?);
-        final resolvedTextScaleFactor =
-            (result[ParameterNames.textScaleFactor] as num?)?.toDouble() ??
-            textScaleFactor ??
-            (entry[ParameterNames.textScaleFactor] as num?)?.toDouble();
         final diagnostics = _extractMapList(result[_diagnosticsKey]);
         final itemHasErrors =
             (result[_hasErrorsKey] as bool?) ??
             _diagnosticsHaveErrors(diagnostics);
-        if (itemHasErrors) {
-          errorCount++;
-        }
+        if (itemHasErrors) errorCount++;
 
         String? inlineImageBase64;
         var imageDeferred = false;
@@ -529,14 +508,21 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
         galleryItems.add({
           _idKey: resolvedPreviewId,
           ParameterNames.previewId: resolvedPreviewId,
-          ParameterNames.name: ?name,
+          ParameterNames.name:
+              ?(result[ParameterNames.name] as String?) ?? entryName,
           _groupKey: ?group,
           _functionNameKey: ?functionName,
           _renderedWidthKey: ?renderedWidth,
           _renderedHeightKey: ?renderedHeight,
-          _pixelRatioKey: ?pixelRatio,
-          ParameterNames.brightness: ?resolvedBrightness,
-          ParameterNames.textScaleFactor: ?resolvedTextScaleFactor,
+          _pixelRatioKey: ?(result[_pixelRatioKey] as num?)?.toDouble(),
+          ParameterNames.brightness:
+              ?(result[ParameterNames.brightness] as String?) ??
+              brightness ??
+              (entry[ParameterNames.brightness] as String?),
+          ParameterNames.textScaleFactor:
+              ?(result[ParameterNames.textScaleFactor] as num?)?.toDouble() ??
+              textScaleFactor ??
+              (entry[ParameterNames.textScaleFactor] as num?)?.toDouble(),
           _imageBase64Key: ?inlineImageBase64,
           if (imageDeferred) _imageDeferredKey: true,
           _hasErrorsKey: itemHasErrors,
@@ -544,7 +530,8 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
         });
       } on Object catch (error) {
         if (error is _UnsupportedFlutterVersionException ||
-            error is _TransientScaffoldDisappearedException ||
+            (error is _ServiceDisappearedException &&
+                error.isTransientScaffold) ||
             _isRecoverableSessionFailure(error, session.dtd)) {
           rethrow;
         }

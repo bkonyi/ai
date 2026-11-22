@@ -5,15 +5,24 @@
 part of 'widget_preview.dart';
 
 const _batExtension = '.bat';
-const _cannotFindOptionMarker = 'cannot find option';
 const _couldNotFindOptionMarker = 'could not find an option';
 const _headlessOptionName = 'headless';
-const _noOptionNamedMarker = 'no option named';
-const _unknownOptionMarker = 'unknown option';
-const _unrecognizedOptionMarker = 'unrecognized option';
+const _unknownOptionMarkers = <String>[
+  'unknown option',
+  'unrecognized option',
+  'no option named',
+  'cannot find option',
+];
 
 typedef _ProcessGroupTerminator =
     Future<bool> Function({required int? processPid, required int? toolPid});
+
+typedef _StartedPreviewEvent = ({
+  Uri dtdUri,
+  String previewService,
+  String scaffoldService,
+  String? webPreviewUri,
+});
 
 extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
   Future<bool> _disposeHeadlessSession(_HeadlessPreviewSession session) async {
@@ -31,13 +40,8 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
     _ResolvedPreviewSession session,
   ) async {
     if (session.headlessSession case final headless?) {
-      if (_headlessSessions[rootKey] == headless) {
-        _headlessSessions.remove(rootKey);
-      }
-      await _disposeHeadlessSession(headless);
-      return;
-    }
-    if (session.ownsDtdConnection) {
+      await _evictHeadlessSession(rootKey, headless);
+    } else if (session.ownsDtdConnection) {
       await _closeDtdQuietly(session.dtd);
     }
   }
@@ -61,12 +65,9 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
       if (processPid != null && processPid > 0) processPid,
     ];
     if (targetPids.isEmpty) return true;
-
     var anyKilled = false;
     for (final pid in targetPids) {
-      if (await _terminateSinglePid(pid)) {
-        anyKilled = true;
-      }
+      if (await _terminateSinglePid(pid)) anyKilled = true;
     }
     return anyKilled;
   }
@@ -81,9 +82,7 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
           _taskkillPidFlag,
           '$pid',
         ]);
-        if (result.exitCode == 0) {
-          return true;
-        }
+        if (result.exitCode == 0) return true;
       } on Object {
         // Fall back to killPid when taskkill cannot be executed.
       }
@@ -165,73 +164,63 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
         }
       };
 
-      void handleLine(String line, {required bool isError}) {
-        if (startedCompleter.isCompleted) return;
-        _appendBoundedLog(logs, '[${isError ? 'stderr' : 'stdout'}] $line');
-        final events = _decodeMachineEventObjects(line);
-        if (events.isEmpty) return;
-        if (_tryParseInitializingPid(events) case final pid?) {
-          attempt.toolPid = pid;
-        }
-        switch (_inspectStartedEvents(events)) {
-          case _ValidStartedEvent(:final event):
-            startedCompleter.complete(event);
-          case _InvalidStartedEvent(:final error):
-            startedCompleter.completeError(error);
-          case null:
-            break;
-        }
+      StreamSubscription<String> listenPipe(
+        Stream<List<int>> stream, {
+        required Completer<void> done,
+        required bool isError,
+      }) {
+        final label = isError ? 'stderr' : 'stdout';
+        final level = isError ? LoggingLevel.warning : LoggingLevel.debug;
+        return stream
+            .transform(_lenientUtf8Decoder)
+            .transform(const LineSplitter())
+            .listen(
+              (line) {
+                log(level, '[widget-preview $label ${process.pid}]: $line');
+                if (startedCompleter.isCompleted) return;
+                if (logs.length >= _maxCollectedLogLines) logs.removeAt(0);
+                logs.add('[$label] $line');
+                final events = _decodeMachineEventObjects(line);
+                if (events.isEmpty) return;
+                for (final item in events) {
+                  if (item case {
+                    _eventKey: _widgetPreviewInitializingEvent,
+                    _paramsKey: {ParameterNames.pid: final int pid},
+                  } when pid > 0) {
+                    attempt.toolPid = pid;
+                  }
+                }
+                try {
+                  if (_inspectStartedEvents(events) case final started?) {
+                    startedCompleter.complete(started);
+                  }
+                } on Exception catch (error) {
+                  startedCompleter.completeError(error);
+                }
+              },
+              onDone: () {
+                if (!done.isCompleted) done.complete();
+              },
+              onError: (Object error, StackTrace stackTrace) {
+                log(
+                  LoggingLevel.warning,
+                  '[widget-preview $label error ${process.pid}]: '
+                  '$error\n$stackTrace',
+                );
+              },
+            );
       }
 
-      final stdoutSubscription = process.stdout
-          .transform(_lenientUtf8Decoder)
-          .transform(const LineSplitter())
-          .listen(
-            (line) {
-              log(
-                LoggingLevel.debug,
-                '[widget-preview stdout ${process.pid}]: $line',
-              );
-              handleLine(line, isError: false);
-            },
-            onDone: () {
-              if (!stdoutDone.isCompleted) {
-                stdoutDone.complete();
-              }
-            },
-            onError: (Object error, StackTrace stackTrace) {
-              log(
-                LoggingLevel.warning,
-                '[widget-preview stdout error ${process.pid}]: '
-                '$error\n$stackTrace',
-              );
-            },
-          );
-
-      final stderrSubscription = process.stderr
-          .transform(_lenientUtf8Decoder)
-          .transform(const LineSplitter())
-          .listen(
-            (line) {
-              log(
-                LoggingLevel.warning,
-                '[widget-preview stderr ${process.pid}]: $line',
-              );
-              handleLine(line, isError: true);
-            },
-            onDone: () {
-              if (!stderrDone.isCompleted) {
-                stderrDone.complete();
-              }
-            },
-            onError: (Object error, StackTrace stackTrace) {
-              log(
-                LoggingLevel.warning,
-                '[widget-preview stderr error ${process.pid}]: '
-                '$error\n$stackTrace',
-              );
-            },
-          );
+      final stdoutSub = listenPipe(
+        process.stdout,
+        done: stdoutDone,
+        isError: false,
+      );
+      final stderrSub = listenPipe(
+        process.stderr,
+        done: stderrDone,
+        isError: true,
+      );
 
       _HeadlessPreviewSession? createdSession;
       int? exitedCode;
@@ -273,8 +262,8 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
               );
             }
           }
-          await stdoutSubscription.cancel();
-          await stderrSubscription.cancel();
+          await stdoutSub.cancel();
+          await stderrSub.cancel();
         }),
       );
 
@@ -322,9 +311,7 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
       );
       return session;
     } on Object {
-      if (dtd != null) {
-        await _closeDtdQuietly(dtd);
-      }
+      if (dtd != null) await _closeDtdQuietly(dtd);
       await attempt.killIfNotKilled(_terminateProcessGroup);
       rethrow;
     } finally {
@@ -335,27 +322,19 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
   }
 
   String _resolveFlutterExecutable() {
-    if (sdk.flutterSdkPath != null) {
-      return sdk.flutterExecutablePath;
-    }
+    if (sdk.flutterSdkPath != null) return sdk.flutterExecutablePath;
     final fallback = isWindows ? _flutterBatExecutable : _flutterExecutable;
-    if (processManager.canRun(fallback)) {
-      return fallback;
-    }
-    return sdk.flutterExecutablePath;
+    return processManager.canRun(fallback)
+        ? fallback
+        : sdk.flutterExecutablePath;
   }
 }
 
 bool _isUnknownHeadlessOptionOutput(String output) {
   final lower = output.toLowerCase();
-  if (lower.contains(_couldNotFindOptionMarker)) {
-    return true;
-  }
-  return lower.contains(_headlessOptionName) &&
-      (lower.contains(_unknownOptionMarker) ||
-          lower.contains(_unrecognizedOptionMarker) ||
-          lower.contains(_noOptionNamedMarker) ||
-          lower.contains(_cannotFindOptionMarker));
+  return lower.contains(_couldNotFindOptionMarker) ||
+      (lower.contains(_headlessOptionName) &&
+          _unknownOptionMarkers.any(lower.contains));
 }
 
 List<Map<String, Object?>> _decodeMachineEventObjects(String line) {
@@ -363,45 +342,27 @@ List<Map<String, Object?>> _decodeMachineEventObjects(String line) {
   if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) {
     return const <Map<String, Object?>>[];
   }
-  final Object? decoded;
   try {
-    decoded = jsonDecode(trimmed);
+    return switch (jsonDecode(trimmed)) {
+      final List<Object?> list => [
+        for (final item in list)
+          if (item is Map<String, Object?>) item,
+      ],
+      final Map<String, Object?> map => <Map<String, Object?>>[map],
+      _ => const <Map<String, Object?>>[],
+    };
   } on FormatException {
     return const <Map<String, Object?>>[];
   }
-  return switch (decoded) {
-    final List<Object?> list => [
-      for (final item in list)
-        if (item is Map<String, Object?>) item,
-    ],
-    final Map<String, Object?> map => <Map<String, Object?>>[map],
-    _ => const <Map<String, Object?>>[],
-  };
 }
 
-int? _tryParseInitializingPid(List<Map<String, Object?>> events) {
-  for (final item in events) {
-    if (item case {
-      _eventKey: _widgetPreviewInitializingEvent,
-      _paramsKey: {ParameterNames.pid: final int pid},
-    } when pid > 0) {
-      return pid;
-    }
-  }
-  return null;
-}
-
-_StartedEventInspection? _inspectStartedEvents(
-  List<Map<String, Object?>> events,
-) {
+_StartedPreviewEvent? _inspectStartedEvents(List<Map<String, Object?>> events) {
   for (final item in events) {
     if (item[_eventKey] != _widgetPreviewStartedEvent) continue;
     final params = item[_paramsKey];
     if (params is! Map<String, Object?>) {
-      return const _InvalidStartedEvent(
-        _UnsupportedFlutterVersionException(
-          '$_widgetPreviewStartedEvent omitted startup parameters',
-        ),
+      throw _UnsupportedFlutterVersionException(
+        '$_widgetPreviewStartedEvent omitted startup parameters',
       );
     }
     final dtdUriString = params[_dtdUriKey];
@@ -415,72 +376,28 @@ _StartedEventInspection? _inspectStartedEvents(
         _scaffoldServiceKey,
     ];
     if (missingFields.isNotEmpty) {
-      return _InvalidStartedEvent(
-        _UnsupportedFlutterVersionException(
-          '$_widgetPreviewStartedEvent is missing required field(s): '
-          '${missingFields.join(", ")}',
-        ),
+      throw _UnsupportedFlutterVersionException(
+        '$_widgetPreviewStartedEvent is missing required field(s): '
+        '${missingFields.join(", ")}',
       );
     }
     final dtdUri = Uri.tryParse(dtdUriString as String);
     if (dtdUri == null || !_isAllowedDtdUri(dtdUri)) {
-      return _InvalidStartedEvent(
-        _HeadlessStartupException(
-          'Invalid or non-loopback $_dtdUriKey in '
-          '$_widgetPreviewStartedEvent: "$dtdUriString".',
-        ),
+      throw _HeadlessStartupException(
+        'Invalid or non-loopback $_dtdUriKey in '
+        '$_widgetPreviewStartedEvent: "$dtdUriString".',
       );
     }
-    final webPreviewUri = _sanitizeWebPreviewUri(
-      params[_urlKey] ?? params[_appUrlKey],
-    );
-    return _ValidStartedEvent(
-      _StartedPreviewEvent(
-        dtdUri: dtdUri,
-        previewService: previewService as String,
-        scaffoldService: scaffoldService as String,
-        webPreviewUri: webPreviewUri,
+    return (
+      dtdUri: dtdUri,
+      previewService: previewService as String,
+      scaffoldService: scaffoldService as String,
+      webPreviewUri: _sanitizeWebPreviewUri(
+        params[_urlKey] ?? params[_appUrlKey],
       ),
     );
   }
   return null;
-}
-
-void _appendBoundedLog(List<String> logs, String entry) {
-  if (logs.length >= _maxCollectedLogLines) {
-    logs.removeAt(0);
-  }
-  logs.add(entry);
-}
-
-final class _StartedPreviewEvent {
-  const _StartedPreviewEvent({
-    required this.dtdUri,
-    required this.previewService,
-    required this.scaffoldService,
-    this.webPreviewUri,
-  });
-
-  final Uri dtdUri;
-  final String previewService;
-  final String scaffoldService;
-  final String? webPreviewUri;
-}
-
-sealed class _StartedEventInspection {
-  const _StartedEventInspection();
-}
-
-final class _ValidStartedEvent extends _StartedEventInspection {
-  const _ValidStartedEvent(this.event);
-
-  final _StartedPreviewEvent event;
-}
-
-final class _InvalidStartedEvent extends _StartedEventInspection {
-  const _InvalidStartedEvent(this.error);
-
-  final Exception error;
 }
 
 final class _HeadlessPreviewSession {
@@ -515,9 +432,7 @@ final class _StartingHeadlessAttempt {
     cancelled = true;
     onCancel?.call();
     final activeProcess = process;
-    if ((activeProcess == null && toolPid == null) || _killed) {
-      return true;
-    }
+    if ((activeProcess == null && toolPid == null) || _killed) return true;
     _killed = true;
     return terminator(processPid: activeProcess?.pid, toolPid: toolPid);
   }

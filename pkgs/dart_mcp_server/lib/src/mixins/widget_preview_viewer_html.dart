@@ -147,6 +147,14 @@ const _widgetPreviewViewerBodyAndCoreScript =
   const VIEWPORT_PRESETS = {'375x667': {width: 375, height: 667}, '768x1024': {width: 768, height: 1024}, '1280x800': {width: 1280, height: 800}};
 
   const el = (id) => document.getElementById(id);
+  function mk(tag, className, text, parent) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+
   const appRoot = el('app-root'), previewSelect = el('preview-select'), allPreviewsBtn = el('all-previews-btn'), copyIdBtn = el('copy-id-btn');
   const diagBadge = el('diag-badge'), liveBtn = el('live-btn');
   const themeLightBtn = el('theme-light'), themeDarkBtn = el('theme-dark');
@@ -193,9 +201,10 @@ const _widgetPreviewViewerBodyAndCoreScript =
     if (window.parent && typeof window.parent.postMessage === 'function') window.parent.postMessage(payload, '*');
   }
 
-  function sendNotification(method, params) {
-    postToParent({jsonrpc: '2.0', method, params: params ?? {}});
-  }
+  const sendNotification = (method, params) => postToParent({jsonrpc: '2.0', method, params: params ?? {}});
+  const sendResponse = (id, result) => postToParent({jsonrpc: '2.0', id, result});
+  const sendErrorResponse = (id, code, message) => postToParent({jsonrpc: '2.0', id, error: {code, message}});
+  const isGalleryMode = () => state.previewId === ALL_PREVIEWS_ID;
 
   function sendRequest(method, params) {
     const id = nextRequestId++;
@@ -204,10 +213,6 @@ const _widgetPreviewViewerBodyAndCoreScript =
       postToParent({jsonrpc: '2.0', id, method, params: params ?? {}});
     });
   }
-
-  const sendResponse = (id, result) => postToParent({jsonrpc: '2.0', id, result});
-  const sendErrorResponse = (id, code, message) => postToParent({jsonrpc: '2.0', id, error: {code, message}});
-  const isGalleryMode = () => state.previewId === ALL_PREVIEWS_ID;
 
   function setStatus(message, isError = false) {
     statusText.textContent = message;
@@ -222,29 +227,28 @@ const _widgetPreviewViewerBodyAndCoreScript =
       return;
     }
     statusText.appendChild(document.createTextNode(prefix));
-    const link = document.createElement('a');
-    link.className = 'status-link';
+    const link = mk('a', 'status-link', url, statusText);
     link.href = url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    link.textContent = url;
-    statusText.appendChild(link);
   }
 
-  function currentOverrideKey() {
-    return [normalizeFileRootUri(state.root) || '', state.width ?? '', state.height ?? '', state.devicePixelRatio ?? '', state.brightness || '', state.textScaleFactor ?? ''].join('|');
-  }
+  const currentOverrideKey = () => [
+    normalizeFileRootUri(state.root) || '', state.width ?? '', state.height ?? '',
+    state.devicePixelRatio ?? '', state.brightness || '', state.textScaleFactor ?? '',
+  ].join('|');
 
   function shortPreviewLabel(item) {
     if (!item || typeof item !== 'object') return '';
-    const id = typeof item.previewId === 'string' && item.previewId ? item.previewId : (typeof item.id === 'string' ? item.id : '');
+    const id = item.previewId || item.id || '';
     const shortId = id.includes('::') ? id.split('::')[1] : id;
-    return typeof item.name === 'string' && item.name ? item.name : (shortId || 'Preview');
+    return item.name || shortId || 'Preview';
   }
 
-  function getTotalPreviewCount() {
-    return Math.max(Array.isArray(state.previews) ? state.previews.length : 0, state.gallerySnapshot ? state.gallerySnapshot.totalCount : 0);
-  }
+  const getTotalPreviewCount = () => Math.max(
+    Array.isArray(state.previews) ? state.previews.length : 0,
+    state.gallerySnapshot ? state.gallerySnapshot.totalCount : 0,
+  );
 
   function reportSizeChanged() {
     if (!state.initialized || !state.sizeReportingReady || state.imageDecodePending || resizeRaf) return;
@@ -254,8 +258,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
       const rect = appRoot.getBoundingClientRect();
       const width = Math.ceil(window.innerWidth || rect.width);
       const height = Math.min(Math.ceil(rect.height), MAX_INLINE_HEIGHT_PX);
-      if (height <= 0) return;
-      if (width !== lastReportedWidth || height !== lastReportedHeight) {
+      if (height > 0 && (width !== lastReportedWidth || height !== lastReportedHeight)) {
         lastReportedWidth = width;
         lastReportedHeight = height;
         sendNotification('ui/notifications/size-changed', {width, height});
@@ -273,7 +276,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
       document.documentElement.dataset.theme = ctx.theme;
       document.documentElement.style.colorScheme = ctx.theme;
     }
-    const vars = ctx.styles && ctx.styles.variables;
+    const vars = ctx.styles?.variables;
     if (vars && typeof vars === 'object') {
       for (const [key, value] of Object.entries(vars)) {
         if (typeof value === 'string' && value.length > 0 && key.startsWith('--')) {
@@ -281,13 +284,12 @@ const _widgetPreviewViewerBodyAndCoreScript =
         }
       }
     }
-    const fonts = ctx.styles && ctx.styles.css && ctx.styles.css.fonts;
-    if (typeof fonts === 'string' && fonts.trim().length > 0) {
+    const fonts = ctx.styles?.css?.fonts;
+    if (typeof fonts === 'string' && fonts.trim()) {
       let fontStyle = el('host-fonts-style');
       if (!fontStyle) {
-        fontStyle = document.createElement('style');
+        fontStyle = mk('style', '', null, document.head);
         fontStyle.id = 'host-fonts-style';
-        document.head.appendChild(fontStyle);
       }
       fontStyle.textContent = fonts;
     }
@@ -295,11 +297,8 @@ const _widgetPreviewViewerBodyAndCoreScript =
   }
 
   const hasNonDefaultZoom = () => state.zoom !== null && Math.abs(state.zoom - 1) > ZOOM_EPSILON;
-
   function canZoomStage() {
-    return isGalleryMode()
-      ? Boolean(state.gallerySnapshot && state.gallerySnapshot.items.length > 0)
-      : Boolean(state.imageBase64);
+    return isGalleryMode() ? Boolean(state.gallerySnapshot?.items.length > 0) : Boolean(state.imageBase64);
   }
 
   function syncZoomUI() {
@@ -317,18 +316,9 @@ const _widgetPreviewViewerBodyAndCoreScript =
 
   function applyGalleryZoomStyles() {
     const z = state.zoom ?? 1;
-    galleryRoot.style.setProperty(
-      '--wp-gallery-col-min',
-      'min(100%, ' + Math.max(GALLERY_MIN_COL_MIN_PX, Math.round(GALLERY_BASE_COL_MIN_PX * z)) + 'px)',
-    );
-    galleryRoot.style.setProperty(
-      '--wp-gallery-thumb-max-h',
-      Math.max(GALLERY_MIN_THUMB_MAX_H_PX, Math.round(GALLERY_BASE_THUMB_MAX_H_PX * z)) + 'px',
-    );
-    galleryRoot.style.setProperty(
-      '--wp-gallery-thumb-min-h',
-      Math.max(GALLERY_MIN_THUMB_MIN_H_PX, Math.round(GALLERY_BASE_THUMB_MIN_H_PX * z)) + 'px',
-    );
+    galleryRoot.style.setProperty('--wp-gallery-col-min', 'min(100%, ' + Math.max(GALLERY_MIN_COL_MIN_PX, Math.round(GALLERY_BASE_COL_MIN_PX * z)) + 'px)');
+    galleryRoot.style.setProperty('--wp-gallery-thumb-max-h', Math.max(GALLERY_MIN_THUMB_MAX_H_PX, Math.round(GALLERY_BASE_THUMB_MAX_H_PX * z)) + 'px');
+    galleryRoot.style.setProperty('--wp-gallery-thumb-min-h', Math.max(GALLERY_MIN_THUMB_MIN_H_PX, Math.round(GALLERY_BASE_THUMB_MIN_H_PX * z)) + 'px');
   }
 
   function updateCapabilityUI() {
@@ -344,12 +334,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
     previewSelect.disabled = (!canCallTools && !canRestoreGallery) || (totalPreviews === 0 && !state.previewId);
     allPreviewsBtn.hidden = !(state.previewId && !isGalleryMode() && totalPreviews > 1);
     allPreviewsBtn.disabled = !canCallTools && !canRestoreGallery;
-    themeLightBtn.disabled = !canCallTools || !hasTarget;
-    themeDarkBtn.disabled = !canCallTools || !hasTarget;
-    viewportSelect.disabled = !canCallTools || !hasTarget;
-    widthInput.disabled = !canCallTools || !hasTarget;
-    heightInput.disabled = !canCallTools || !hasTarget;
-    textScaleSelect.disabled = !canCallTools || !hasTarget;
+    themeLightBtn.disabled = themeDarkBtn.disabled = viewportSelect.disabled = widthInput.disabled = heightInput.disabled = textScaleSelect.disabled = !canCallTools || !hasTarget;
     zoomOutBtn.disabled = !zoomAvailable || (state.zoom !== null && state.zoom <= MIN_ZOOM + ZOOM_EPSILON);
     zoomResetBtn.disabled = !zoomAvailable;
     zoomInBtn.disabled = !zoomAvailable || (state.zoom !== null && state.zoom >= MAX_ZOOM - ZOOM_EPSILON);
@@ -364,29 +349,24 @@ const _widgetPreviewViewerBodyAndCoreScript =
   }
 
   function syncControlsFromState() {
-    themeLightBtn.classList.toggle('active', state.brightness === 'light');
-    themeLightBtn.setAttribute('aria-pressed', String(state.brightness === 'light'));
-    themeDarkBtn.classList.toggle('active', state.brightness === 'dark');
-    themeDarkBtn.setAttribute('aria-pressed', String(state.brightness === 'dark'));
-
+    for (const [btn, mode] of [[themeLightBtn, 'light'], [themeDarkBtn, 'dark']]) {
+      const on = state.brightness === mode;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
     widthInput.value = state.width !== null ? String(state.width) : '';
     heightInput.value = state.height !== null ? String(state.height) : '';
     widthInput.placeholder = !isGalleryMode() && state.renderedWidth !== null ? String(Math.round(state.renderedWidth)) : 'W';
     heightInput.placeholder = !isGalleryMode() && state.renderedHeight !== null ? String(Math.round(state.renderedHeight)) : 'H';
 
-    if (state.width === null && state.height === null) {
-      viewportSelect.value = 'default';
-    } else {
-      const presetKey = state.width + 'x' + state.height;
-      viewportSelect.value = Object.prototype.hasOwnProperty.call(VIEWPORT_PRESETS, presetKey) ? presetKey : 'custom';
-    }
+    const presetKey = state.width + 'x' + state.height;
+    viewportSelect.value = state.width === null && state.height === null
+      ? 'default'
+      : (Object.prototype.hasOwnProperty.call(VIEWPORT_PRESETS, presetKey) ? presetKey : 'custom');
 
     const scaleValue = state.textScaleFactor !== null ? String(state.textScaleFactor) : '1';
-    if (!Array.from(textScaleSelect.options).some((opt) => opt.value === scaleValue) && state.textScaleFactor !== null) {
-      const extra = document.createElement('option');
-      extra.value = scaleValue;
-      extra.textContent = scaleValue + 'x';
-      textScaleSelect.appendChild(extra);
+    if (state.textScaleFactor !== null && !Array.from(textScaleSelect.options).some((opt) => opt.value === scaleValue)) {
+      mk('option', '', scaleValue + 'x', textScaleSelect).value = scaleValue;
     }
     textScaleSelect.value = scaleValue;
 
@@ -399,42 +379,23 @@ const _widgetPreviewViewerBodyAndCoreScript =
   function renderPreviewDropdownOptions() {
     const prevValue = state.previewId || '';
     previewSelect.textContent = '';
-
     const entries = Array.isArray(state.previews) ? [...state.previews] : [];
-    if (prevValue && prevValue !== ALL_PREVIEWS_ID && !entries.some((item) => item && item.id === prevValue)) {
+    if (prevValue && prevValue !== ALL_PREVIEWS_ID && !entries.some((item) => item?.id === prevValue)) {
       entries.unshift({id: prevValue, name: state.previewName || prevValue});
     }
     if (entries.length === 0 && prevValue !== ALL_PREVIEWS_ID) {
-      const placeholder = document.createElement('option');
-      placeholder.value = '';
-      placeholder.textContent = state.root ? 'No previews found' : 'Waiting for preview...';
-      previewSelect.appendChild(placeholder);
+      mk('option', '', state.root ? 'No previews found' : 'Waiting for preview...', previewSelect).value = '';
       return;
     }
-
     const totalCount = Math.max(entries.length, state.gallerySnapshot ? state.gallerySnapshot.totalCount : 0);
-    const allOption = document.createElement('option');
-    allOption.value = ALL_PREVIEWS_ID;
-    allOption.textContent = totalCount > 0 || state.toolResultReceived ? 'All Previews (' + totalCount + ')' : 'All Previews';
-    previewSelect.appendChild(allOption);
-
+    mk('option', '', totalCount > 0 || state.toolResultReceived ? 'All Previews (' + totalCount + ')' : 'All Previews', previewSelect).value = ALL_PREVIEWS_ID;
     for (const item of entries) {
       if (!item || typeof item.id !== 'string' || item.id === ALL_PREVIEWS_ID) continue;
-      const option = document.createElement('option');
-      option.value = item.id;
       const shortId = item.id.includes('::') ? item.id.split('::')[1] : item.id;
-      option.textContent = item.name && item.name !== shortId ? item.name + ' (' + shortId + ')' : (item.name || shortId);
-      if (item.hasError) option.textContent += ' [error]';
-      previewSelect.appendChild(option);
+      const label = (item.name && item.name !== shortId ? item.name + ' (' + shortId + ')' : (item.name || shortId)) + (item.hasError ? ' [error]' : '');
+      mk('option', '', label, previewSelect).value = item.id;
     }
     if (prevValue) previewSelect.value = prevValue;
-  }
-
-  function appendChip(parent, className, text) {
-    const chip = document.createElement('span');
-    chip.className = className;
-    chip.textContent = text;
-    parent.appendChild(chip);
   }
 
   function renderDiagnostics() {
@@ -444,11 +405,9 @@ const _widgetPreviewViewerBodyAndCoreScript =
     const hasIssues = state.hasErrors || count > 0 || galleryErrCount > 0 || Boolean(state.compileError);
 
     if (!state.toolResultReceived && !hasIssues && state.renderedWidth === null && !gallerySnap) {
-      diagBadge.hidden = true;
-      diagDrawer.hidden = true;
+      diagBadge.hidden = diagDrawer.hidden = true;
       return;
     }
-
     diagBadge.hidden = false;
     diagBadge.classList.toggle('badge-error', hasIssues);
     diagBadge.classList.toggle('badge-clean', !hasIssues);
@@ -475,29 +434,17 @@ const _widgetPreviewViewerBodyAndCoreScript =
     if (showDrawer) {
       for (const diag of state.diagnostics) {
         if (!diag || typeof diag !== 'object') continue;
-        const card = document.createElement('div');
-        card.className = 'diag-item';
-        const header = document.createElement('div');
-        header.className = 'diag-item-header';
-        if (typeof diag._previewLabel === 'string' && diag._previewLabel) appendChip(header, 'diag-meta-chip', diag._previewLabel);
-        appendChip(header, 'diag-pill', (diag.phase || 'unknown') + ' / ' + (diag.kind || 'error'));
-        if (typeof diag.targetType === 'string' && diag.targetType) appendChip(header, 'diag-meta-chip', diag.targetType);
-        if (typeof diag.overflowPixels === 'number') appendChip(header, 'diag-meta-chip', diag.overflowPixels + 'px');
-        if (typeof diag.overflowSide === 'string' && diag.overflowSide) appendChip(header, 'diag-meta-chip', 'side: ' + diag.overflowSide);
-        if (typeof diag.overflowAxis === 'string' && diag.overflowAxis) appendChip(header, 'diag-meta-chip', diag.overflowAxis);
-        card.appendChild(header);
-        const summary = document.createElement('div');
-        summary.className = 'diag-summary';
-        summary.textContent = typeof diag.summary === 'string' && diag.summary ? diag.summary : JSON.stringify(diag);
-        card.appendChild(summary);
-        diagDrawer.appendChild(card);
+        const card = mk('div', 'diag-item', null, diagDrawer);
+        const header = mk('div', 'diag-item-header', null, card);
+        if (diag._previewLabel) mk('span', 'diag-meta-chip', diag._previewLabel, header);
+        mk('span', 'diag-pill', (diag.phase || 'unknown') + ' / ' + (diag.kind || 'error'), header);
+        if (diag.targetType) mk('span', 'diag-meta-chip', diag.targetType, header);
+        if (typeof diag.overflowPixels === 'number') mk('span', 'diag-meta-chip', diag.overflowPixels + 'px', header);
+        if (diag.overflowSide) mk('span', 'diag-meta-chip', 'side: ' + diag.overflowSide, header);
+        if (diag.overflowAxis) mk('span', 'diag-meta-chip', diag.overflowAxis, header);
+        mk('div', 'diag-summary', diag.summary || JSON.stringify(diag), card);
       }
-      if (state.compileError && count === 0) {
-        const pre = document.createElement('pre');
-        pre.className = 'compile-error';
-        pre.textContent = state.compileError;
-        diagDrawer.appendChild(pre);
-      }
+      if (state.compileError && count === 0) mk('pre', 'compile-error', state.compileError, diagDrawer);
     }
     reportSizeChanged();
   }
@@ -516,9 +463,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
       }
       return {w, h};
     }
-    imageWrap.style.removeProperty('width');
-    imageWrap.style.removeProperty('height');
-    imageWrap.style.removeProperty('aspect-ratio');
+    for (const prop of ['width', 'height', 'aspect-ratio']) imageWrap.style.removeProperty(prop);
     return null;
   }
 
@@ -534,20 +479,20 @@ const _widgetPreviewViewerBodyAndCoreScript =
         previewImg.style.maxWidth = 'none';
         previewImg.style.maxHeight = 'none';
       } else {
-        previewImg.style.removeProperty('width');
-        previewImg.style.removeProperty('height');
-        previewImg.style.removeProperty('max-width');
-        previewImg.style.removeProperty('max-height');
+        for (const prop of ['width', 'height', 'max-width', 'max-height']) previewImg.style.removeProperty(prop);
       }
     } else {
       previewImg.removeAttribute('width');
       previewImg.removeAttribute('height');
-      previewImg.style.removeProperty('aspect-ratio');
-      previewImg.style.removeProperty('width');
-      previewImg.style.removeProperty('height');
-      previewImg.style.removeProperty('max-width');
-      previewImg.style.removeProperty('max-height');
+      for (const prop of ['aspect-ratio', 'width', 'height', 'max-width', 'max-height']) previewImg.style.removeProperty(prop);
     }
+  }
+
+  async function decodeDataUrl(src) {
+    const img = new Image();
+    img.src = src;
+    if (typeof img.decode === 'function') await img.decode().catch(() => {});
+    return img;
   }
 
   async function swapPreviewImage(nextSrc) {
@@ -555,20 +500,14 @@ const _widgetPreviewViewerBodyAndCoreScript =
     state.imageDecodePending = true;
     state.pendingSrc = nextSrc;
     if (!state.lastCommittedSrc) applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
-    const img = new Image();
-    img.src = nextSrc;
-    if (typeof img.decode === 'function') await img.decode().catch(() => {});
+    const img = await decodeDataUrl(nextSrc);
     if (seq !== state.imageDecodeSeq) return;
     state.imageDecodePending = false;
     state.pendingSrc = null;
     if (!state.imageBase64 || isGalleryMode()) return;
     const dpr = state.pixelRatio > 0 ? state.pixelRatio : 1;
-    const nextW = typeof state.renderedWidth === 'number' && state.renderedWidth > 0
-      ? state.renderedWidth
-      : (img.naturalWidth > 0 ? img.naturalWidth / dpr : null);
-    const nextH = typeof state.renderedHeight === 'number' && state.renderedHeight > 0
-      ? state.renderedHeight
-      : (img.naturalHeight > 0 ? img.naturalHeight / dpr : null);
+    const nextW = state.renderedWidth > 0 ? state.renderedWidth : (img.naturalWidth > 0 ? img.naturalWidth / dpr : null);
+    const nextH = state.renderedHeight > 0 ? state.renderedHeight : (img.naturalHeight > 0 ? img.naturalHeight / dpr : null);
     if (state.lastCommittedSrc &&
         state.lastCommittedSrc !== nextSrc &&
         state.lastCommittedPreviewId === state.previewId &&
@@ -579,10 +518,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
       state.previousWidth = state.lastCommittedWidth;
       state.previousHeight = state.lastCommittedHeight;
     } else if (state.previousPreviewId !== state.previewId) {
-      state.previousPreviewId = null;
-      state.previousSrc = null;
-      state.previousWidth = null;
-      state.previousHeight = null;
+      state.previousPreviewId = state.previousSrc = state.previousWidth = state.previousHeight = null;
     }
     applyPreviewImageDimensions(state.renderedWidth, state.renderedHeight);
     previewImg.src = nextSrc;
@@ -597,10 +533,8 @@ const _widgetPreviewViewerBodyAndCoreScript =
   }
 
   function applyThumbAspectRatio(thumbWrap, item) {
-    const w = typeof item.renderedWidth === 'number' && item.renderedWidth > 0 ? item.renderedWidth
-      : (typeof item.width === 'number' && item.width > 0 ? item.width : null);
-    const h = typeof item.renderedHeight === 'number' && item.renderedHeight > 0 ? item.renderedHeight
-      : (typeof item.height === 'number' && item.height > 0 ? item.height : null);
+    const w = item.renderedWidth > 0 ? item.renderedWidth : (item.width > 0 ? item.width : null);
+    const h = item.renderedHeight > 0 ? item.renderedHeight : (item.height > 0 ? item.height : null);
     thumbWrap.style.aspectRatio = w && h ? Math.max(1, Math.round(w)) + ' / ' + Math.max(1, Math.round(h)) : '16 / 10';
   }
 
@@ -609,57 +543,35 @@ const _widgetPreviewViewerBodyAndCoreScript =
     applyThumbAspectRatio(thumbWrap, item);
     if (predecodedSrc) {
       const itemId = item.previewId || item.id || '';
-      const cardCanvas = document.createElement('div');
-      cardCanvas.className = 'gallery-stage-canvas';
+      const cardCanvas = mk('div', 'gallery-stage-canvas', null, thumbWrap);
       cardCanvas.dataset.previewId = itemId;
-
-      const img = document.createElement('img');
-      img.className = 'gallery-thumb-img';
+      const img = mk('img', 'gallery-thumb-img', null, cardCanvas);
       img.draggable = false;
       img.alt = shortPreviewLabel(item);
-      if (typeof item.renderedWidth === 'number' && item.renderedWidth > 0 &&
-          typeof item.renderedHeight === 'number' && item.renderedHeight > 0) {
+      if (item.renderedWidth > 0 && item.renderedHeight > 0) {
         img.width = Math.round(item.renderedWidth);
         img.height = Math.round(item.renderedHeight);
       }
       img.src = predecodedSrc;
-
-      const layer = document.createElement('div');
-      layer.className = 'selection-layer';
-      const marquee = document.createElement('div');
-      marquee.className = 'marquee-box';
+      const layer = mk('div', 'selection-layer', null, cardCanvas);
+      const marquee = mk('div', 'marquee-box', null, cardCanvas);
       marquee.hidden = true;
-
-      cardCanvas.appendChild(img);
-      cardCanvas.appendChild(layer);
-      cardCanvas.appendChild(marquee);
       bindGalleryCardSelection(thumbWrap, cardCanvas, img, marquee, item);
       renderSelectionOverlaysForTarget(layer, itemId);
-      thumbWrap.appendChild(cardCanvas);
       return;
     }
-    const note = document.createElement('div');
-    if (item.imageDeferred) {
-      note.className = 'gallery-thumb-note';
-      note.textContent = state.hostCapabilities?.serverTools
-        ? 'Loading thumbnail...'
-        : 'Thumbnail unavailable (server tools disabled).';
-    } else if (item.captureSkipped) {
-      note.className = 'gallery-thumb-note';
-      note.textContent = state.hostCapabilities?.serverTools
-        ? 'Capturing preview...'
-        : 'Not captured (time budget exceeded).';
-    } else if (item.thumbnailFetchError) {
-      note.className = 'gallery-thumb-note error';
-      note.textContent = 'Thumbnail failed: ' + item.thumbnailFetchError;
-    } else if (item.hasErrors || item.hasError) {
-      note.className = 'gallery-thumb-note error';
-      note.textContent = item.errorMessage || (item.diagnostics && item.diagnostics[0]?.summary) || 'Preview failed to render.';
-    } else {
-      note.className = 'gallery-thumb-note';
-      note.textContent = state.hostCapabilities?.serverTools ? 'No image' : 'Thumbnail unavailable';
-    }
-    thumbWrap.appendChild(note);
+    const canTools = Boolean(state.hostCapabilities?.serverTools);
+    const isErr = Boolean(item.thumbnailFetchError || item.hasErrors || item.hasError);
+    const text = item.imageDeferred
+      ? (canTools ? 'Loading thumbnail...' : 'Thumbnail unavailable (server tools disabled).')
+      : item.captureSkipped
+      ? (canTools ? 'Capturing preview...' : 'Not captured (time budget exceeded).')
+      : item.thumbnailFetchError
+      ? 'Thumbnail failed: ' + item.thumbnailFetchError
+      : isErr
+      ? (item.errorMessage || item.diagnostics?.[0]?.summary || 'Preview failed to render.')
+      : (canTools ? 'No image' : 'Thumbnail unavailable');
+    mk('div', 'gallery-thumb-note' + (isErr && !item.imageDeferred && !item.captureSkipped ? ' error' : ''), text, thumbWrap);
   }
 
   function updateGalleryCardBadge(badge, item) {
@@ -672,14 +584,11 @@ const _widgetPreviewViewerBodyAndCoreScript =
     const diagCount = Array.isArray(item.diagnostics) ? item.diagnostics.length : 0;
     const itemHasErr = Boolean(item.hasErrors || item.hasError || diagCount > 0 || item.thumbnailFetchError);
     badge.className = 'gallery-card-badge ' + (itemHasErr ? 'badge-error' : 'badge-clean');
-    if (itemHasErr) {
-      badge.textContent = diagCount > 0 ? 'Error \u00b7 ' + diagCount + (diagCount === 1 ? ' Issue' : ' Issues') : 'Error';
-    } else {
-      const dims = typeof item.renderedWidth === 'number' && typeof item.renderedHeight === 'number'
-        ? ' ' + Math.round(item.renderedWidth) + '\u00d7' + Math.round(item.renderedHeight)
-        : '';
-      badge.textContent = 'Clean' + dims;
-    }
+    badge.textContent = itemHasErr
+      ? (diagCount > 0 ? 'Error \u00b7 ' + diagCount + (diagCount === 1 ? ' Issue' : ' Issues') : 'Error')
+      : 'Clean' + (typeof item.renderedWidth === 'number' && typeof item.renderedHeight === 'number'
+          ? ' ' + Math.round(item.renderedWidth) + '\u00d7' + Math.round(item.renderedHeight)
+          : '');
   }
 
   async function renderGalleryDom(snapshot) {
@@ -698,63 +607,37 @@ const _widgetPreviewViewerBodyAndCoreScript =
 
     const cardThumbMap = new Map(), cardBadgeMap = new Map(), inlineDecodes = [];
     for (const [groupName, items] of groups.entries()) {
-      const section = document.createElement('div');
-      section.className = 'gallery-group';
-      const heading = document.createElement('div');
-      heading.className = 'gallery-group-title';
-      heading.textContent = groupName + ' (' + items.length + ')';
-      section.appendChild(heading);
-
-      const grid = document.createElement('div');
-      grid.className = 'gallery-grid';
+      const section = mk('div', 'gallery-group', null, galleryRoot);
+      mk('div', 'gallery-group-title', groupName + ' (' + items.length + ')', section);
+      const grid = mk('div', 'gallery-grid', null, section);
       for (const item of items) {
         const itemId = item.previewId || item.id || '';
-        const card = document.createElement('div');
-        card.className = 'gallery-card';
+        const card = mk('div', 'gallery-card', null, grid);
         card.tabIndex = 0;
         card.setAttribute('role', 'button');
         card.dataset.previewId = itemId;
 
-        const header = document.createElement('div');
-        header.className = 'gallery-card-header';
-        const title = document.createElement('span');
-        title.className = 'gallery-card-title';
-        title.textContent = shortPreviewLabel(item);
+        const header = mk('div', 'gallery-card-header', null, card);
+        const title = mk('span', 'gallery-card-title', shortPreviewLabel(item), header);
         title.title = itemId ? title.textContent + ' (' + itemId + ')' : title.textContent;
-        header.appendChild(title);
-
-        const badge = document.createElement('span');
+        const badge = mk('span', '', null, header);
         updateGalleryCardBadge(badge, item);
-        header.appendChild(badge);
-        card.appendChild(header);
 
-        const thumbWrap = document.createElement('div');
-        thumbWrap.className = 'gallery-thumb-wrap';
+        const thumbWrap = mk('div', 'gallery-thumb-wrap', null, card);
         applyThumbAspectRatio(thumbWrap, item);
         if (typeof item.imageBase64 === 'string' && item.imageBase64.length > 0) {
           const src = 'data:image/png;base64,' + item.imageBase64;
-          inlineDecodes.push((async () => {
-            const pre = new Image();
-            pre.src = src;
-            if (typeof pre.decode === 'function') await pre.decode().catch(() => {});
-            return {thumbWrap, item, src};
-          })());
+          inlineDecodes.push(decodeDataUrl(src).then(() => ({thumbWrap, item, src})));
         } else {
           populateThumbElement(thumbWrap, item, null);
         }
-        card.appendChild(thumbWrap);
         if (itemId) {
           cardThumbMap.set(itemId, thumbWrap);
           cardBadgeMap.set(itemId, badge);
-          const activate = (ev) => {
-            if (state.selectMode || suppressNextGalleryCardClick || (ev && ev.shiftKey)) return;
-            if (ev && ev.target && typeof ev.target.closest === 'function' &&
-                ev.target.closest('.selection-remove-btn')) {
-              return;
-            }
+          card.addEventListener('click', (ev) => {
+            if (state.selectMode || suppressNextGalleryCardClick || ev?.shiftKey || ev?.target?.closest?.('.selection-remove-btn')) return;
             selectPreviewTarget(itemId);
-          };
-          card.addEventListener('click', activate);
+          });
           card.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter' || ev.key === ' ') {
               ev.preventDefault();
@@ -762,10 +645,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
             }
           });
         }
-        grid.appendChild(card);
       }
-      section.appendChild(grid);
-      galleryRoot.appendChild(section);
     }
 
     if (inlineDecodes.length > 0) {
@@ -800,9 +680,16 @@ const _widgetPreviewViewerBodyAndCoreScript =
   }
 
   async function lazyFetchDeferredThumbnails(snapshot, deferredItems, cardThumbMap, cardBadgeMap, lazyEpoch) {
-    if (!state.initialized || !state.hostCapabilities?.serverTools) return;
     const targetRoot = normalizeFileRootUri(state.root);
-    if (!targetRoot) return;
+    if (!state.initialized || !state.hostCapabilities?.serverTools || !targetRoot) return;
+    const syncCard = (item, itemId, decodedSrc) => {
+      refreshGalleryDiagnosticsFromSnapshot(snapshot);
+      if (isGalleryMode()) {
+        updateGalleryCardBadge(cardBadgeMap.get(itemId), item);
+        const thumbWrap = cardThumbMap.get(itemId);
+        if (thumbWrap) populateThumbElement(thumbWrap, item, decodedSrc);
+      }
+    };
     for (const item of deferredItems) {
       if (lazyEpoch !== state.galleryLazyEpoch || snapshot !== state.gallerySnapshot) return;
       const itemId = item.previewId || item.id;
@@ -812,49 +699,46 @@ const _widgetPreviewViewerBodyAndCoreScript =
           arguments: buildRenderArguments(targetRoot, itemId, false),
         });
         if (lazyEpoch !== state.galleryLazyEpoch || snapshot !== state.gallerySnapshot) return;
-        const sc = res && typeof res.structuredContent === 'object' ? res.structuredContent : {};
-        const base64 = typeof sc.imageBase64 === 'string' && sc.imageBase64.length > 0
-          ? sc.imageBase64
-          : extractImageBase64FromContent(res?.content);
-        item.imageDeferred = false;
-        item.captureSkipped = false;
+        const sc = res?.structuredContent && typeof res.structuredContent === 'object' ? res.structuredContent : {};
+        const base64 = sc.imageBase64 || extractImageBase64FromContent(res?.content);
+        item.imageDeferred = item.captureSkipped = false;
         item.thumbnailFetchError = null;
         if (typeof sc.renderedWidth === 'number') item.renderedWidth = sc.renderedWidth;
         if (typeof sc.renderedHeight === 'number') item.renderedHeight = sc.renderedHeight;
-        if (typeof sc.pixelRatio === 'number' && sc.pixelRatio > 0) item.pixelRatio = sc.pixelRatio;
+        if (sc.pixelRatio > 0) item.pixelRatio = sc.pixelRatio;
         if (Array.isArray(sc.diagnostics)) item.diagnostics = sc.diagnostics;
         item.hasErrors = Boolean(sc.hasErrors ?? res?.isError);
         let decodedSrc = null;
         if (base64) {
           item.imageBase64 = base64;
           decodedSrc = 'data:image/png;base64,' + base64;
-          const pre = new Image();
-          pre.src = decodedSrc;
-          if (typeof pre.decode === 'function') await pre.decode().catch(() => {});
+          await decodeDataUrl(decodedSrc);
           if (lazyEpoch !== state.galleryLazyEpoch) return;
-        } else if (res?.isError && (!Array.isArray(item.diagnostics) || item.diagnostics.length === 0)) {
+        } else if (res?.isError && !item.diagnostics?.length) {
           item.thumbnailFetchError = extractTextBlocks(res?.content) || 'Preview render failed.';
         }
-        refreshGalleryDiagnosticsFromSnapshot(snapshot);
-        if (isGalleryMode()) {
-          updateGalleryCardBadge(cardBadgeMap.get(itemId), item);
-          const thumbWrap = cardThumbMap.get(itemId);
-          if (thumbWrap) populateThumbElement(thumbWrap, item, decodedSrc);
-        }
+        syncCard(item, itemId, decodedSrc);
       } catch (err) {
         if (lazyEpoch !== state.galleryLazyEpoch) return;
-        item.imageDeferred = false;
-        item.captureSkipped = false;
+        item.imageDeferred = item.captureSkipped = false;
         item.hasErrors = true;
         item.thumbnailFetchError = err?.message || String(err);
-        refreshGalleryDiagnosticsFromSnapshot(snapshot);
-        if (isGalleryMode()) {
-          updateGalleryCardBadge(cardBadgeMap.get(itemId), item);
-          const thumbWrap = cardThumbMap.get(itemId);
-          if (thumbWrap) populateThumbElement(thumbWrap, item, null);
-        }
+        syncCard(item, itemId, null);
       }
     }
+  }
+
+  function showStagePlaceholder(errorMsg, fallbackMsg) {
+    const show = state.toolResultReceived || state.rendering || Boolean(state.compileError) || state.sizeReportingReady;
+    stageMessage.hidden = !show;
+    if (errorMsg) {
+      stageMessage.className = 'stage-message error';
+      stageMessage.textContent = errorMsg;
+    } else if (show) {
+      stageMessage.className = 'stage-message';
+      stageMessage.textContent = fallbackMsg;
+    }
+    if (show) state.sizeReportingReady = true;
   }
 
   function renderStage() {
@@ -871,8 +755,7 @@ const _widgetPreviewViewerBodyAndCoreScript =
       applyPreviewImageDimensions(null, null);
       syncCompareUI();
       selectionLayer.textContent = '';
-      marqueeBox.hidden = true;
-      imageWrap.hidden = true;
+      marqueeBox.hidden = imageWrap.hidden = true;
       applyGalleryZoomStyles();
       syncSelectModeUI();
 
@@ -880,9 +763,8 @@ const _widgetPreviewViewerBodyAndCoreScript =
       if (snapshot && snapshot.items.length > 0 && !state.compileError) {
         stageMessage.hidden = true;
         galleryRoot.hidden = false;
-        if (state.renderedGallerySnapshotId !== snapshot.id) {
-          renderGalleryDom(snapshot);
-        } else {
+        if (state.renderedGallerySnapshotId !== snapshot.id) renderGalleryDom(snapshot);
+        else {
           renderAllSelectionOverlays();
           state.sizeReportingReady = true;
         }
@@ -892,20 +774,12 @@ const _widgetPreviewViewerBodyAndCoreScript =
         state.renderedGallerySnapshotId = 0;
         galleryRoot.hidden = true;
         galleryRoot.textContent = '';
-        const showPlaceholder =
-          state.toolResultReceived || state.rendering || Boolean(state.compileError) || state.sizeReportingReady;
-        stageMessage.hidden = !showPlaceholder;
-        if (state.compileError) {
-          stageMessage.className = 'stage-message error';
-          stageMessage.textContent = state.compileError;
-        } else if (state.toolResultReceived && snapshot && snapshot.items.length === 0) {
-          stageMessage.className = 'stage-message';
-          stageMessage.textContent = 'No widget previews found.';
-        } else if (showPlaceholder) {
-          stageMessage.className = 'stage-message';
-          stageMessage.textContent = state.rendering ? 'Rendering widget previews...' : 'Waiting for widget preview result...';
-        }
-        if (showPlaceholder) state.sizeReportingReady = true;
+        showStagePlaceholder(
+          state.compileError,
+          state.toolResultReceived && snapshot?.items.length === 0
+            ? 'No widget previews found.'
+            : (state.rendering ? 'Rendering widget previews...' : 'Waiting for widget preview result...'),
+        );
       }
 
       renderSelectionBar();
@@ -942,27 +816,18 @@ const _widgetPreviewViewerBodyAndCoreScript =
       applyPreviewImageDimensions(null, null);
       syncCompareUI();
       selectionLayer.textContent = '';
-      marqueeBox.hidden = true;
-      imageWrap.hidden = true;
-      const showPlaceholder =
-        state.toolResultReceived || state.rendering || Boolean(state.compileError) || state.sizeReportingReady;
-      stageMessage.hidden = !showPlaceholder;
-      if (state.compileError) {
-        stageMessage.className = 'stage-message error';
-        stageMessage.textContent = state.compileError;
-      } else if (state.toolResultReceived && state.hasErrors && state.diagnostics.length > 0) {
-        stageMessage.className = 'stage-message error';
-        stageMessage.textContent = state.diagnostics[0].summary || 'Preview failed with diagnostics.';
-      } else if (state.toolResultReceived) {
-        stageMessage.className = 'stage-message';
-        stageMessage.textContent = state.hostCapabilities?.serverTools
-          ? 'No image returned for this preview render.'
-          : 'Thumbnail unavailable (server tools disabled in this host).';
-      } else if (showPlaceholder) {
-        stageMessage.className = 'stage-message';
-        stageMessage.textContent = state.rendering ? 'Rendering widget preview...' : 'Waiting for widget preview result...';
-      }
-      if (showPlaceholder) state.sizeReportingReady = true;
+      marqueeBox.hidden = imageWrap.hidden = true;
+      const diagError = state.toolResultReceived && state.hasErrors && state.diagnostics.length > 0
+        ? (state.diagnostics[0].summary || 'Preview failed with diagnostics.')
+        : null;
+      showStagePlaceholder(
+        state.compileError || diagError,
+        state.toolResultReceived
+          ? (state.hostCapabilities?.serverTools
+              ? 'No image returned for this preview render.'
+              : 'Thumbnail unavailable (server tools disabled in this host).')
+          : (state.rendering ? 'Rendering widget preview...' : 'Waiting for widget preview result...'),
+      );
     }
 
     renderSelectionBar();

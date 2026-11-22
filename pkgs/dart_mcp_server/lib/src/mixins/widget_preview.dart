@@ -9,13 +9,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io'
-    show
-        InternetAddress,
-        Platform,
-        Process,
-        ProcessException,
-        ProcessResult,
-        ProcessStartMode;
+    show InternetAddress, Platform, Process, ProcessException, ProcessResult;
 
 import 'package:dart_mcp/server.dart';
 import 'package:dtd/dtd.dart';
@@ -173,17 +167,36 @@ base mixin WidgetPreviewSupport
         RootsTrackingSupport,
         DartToolingDaemonSupport
     implements ProcessManagerSupport, SdkSupport, FileSystemSupport {
+  /// Active warm headless sessions keyed by canonicalized project root path.
   final _headlessSessions = <String, _HeadlessPreviewSession>{};
+
+  /// In-flight headless startup futures keyed by canonicalized project root.
   final _pendingHeadlessSessions = <String, Future<_HeadlessPreviewSession>>{};
+
+  /// Latest saved selection snapshots keyed by canonicalized project root.
   final _selectionSnapshotsByRootKey = <String, _StoredSelectionSnapshot>{};
+
+  /// Active startup attempts keyed by canonicalized project root for
+  /// cancellation before a session finishes initializing.
   final _startingAttempts = <String, _StartingHeadlessAttempt>{};
+
+  /// Previous single-preview PNG `(length, hashCode)` signatures keyed by
+  /// root, preview ID, and display overrides to detect unchanged renders.
   final _previousImageSignatures = <String, (int length, int hash)>{};
+
+  /// Canonicalized root key of the most recently saved scoped selection.
   String? _lastSelectionRootKey;
+
+  /// Latest saved selection snapshot when no single project root was resolved.
   _StoredSelectionSnapshot? _unscopedSelectionSnapshot;
+
   bool _isShuttingDown = false;
 
+  /// Bridges `@protected` [connectedDtds] for part-file extension methods.
   Iterable<DartToolingDaemon> get _connectedDtds => connectedDtds;
 
+  /// Optional host IDE live-preview pane RPC configuration parsed from
+  /// `DART_MCP_LIVE_PREVIEW_PANE`.
   late final Map<String, Object?>? _livePreviewPaneRpc =
       parseLivePreviewPaneEnv(Platform.environment[_livePreviewPaneEnvVar]);
 
@@ -273,6 +286,7 @@ base mixin WidgetPreviewSupport
     mimeType: _jsonMimeType,
   );
 
+  /// All MCP tools exposed by [WidgetPreviewSupport].
   @visibleForTesting
   static final allTools = <Tool>[
     listWidgetPreviewsTool,
@@ -311,7 +325,7 @@ base mixin WidgetPreviewSupport
       required: [ParameterNames.root],
       additionalProperties: false,
     ),
-  )..categories = [FeatureCategory.flutter];
+  )..categories = [.flutter];
 
   /// Tool to render a Flutter `@Preview` off-screen and capture diagnostics and
   /// a PNG snapshot, or render all previews in an interactive gallery.
@@ -393,7 +407,7 @@ base mixin WidgetPreviewSupport
       required: [ParameterNames.root],
       additionalProperties: false,
     ),
-  )..categories = [FeatureCategory.flutter];
+  )..categories = [.flutter];
 
   /// MCP App-scoped tool for persisting interactive widget preview selections
   /// and cropped region images.
@@ -469,7 +483,7 @@ base mixin WidgetPreviewSupport
       required: [ParameterNames.selections],
       additionalProperties: false,
     ),
-  )..categories = [FeatureCategory.flutter];
+  )..categories = [.flutter];
 
   /// Tool to stop any warm headless widget preview session spawned for `root`.
   @visibleForTesting
@@ -488,7 +502,7 @@ base mixin WidgetPreviewSupport
       required: [ParameterNames.root],
       additionalProperties: false,
     ),
-  )..categories = [FeatureCategory.flutter];
+  )..categories = [.flutter];
 
   /// Parses loopback `ws://` / `wss://` DTD URIs from
   /// `dart tooling-daemon --list` human-readable or JSON output.
@@ -496,6 +510,8 @@ base mixin WidgetPreviewSupport
   static List<Uri> parseDtdListOutput(String output) =>
       _parseDtdListOutput(output);
 
+  /// Serves the self-contained MCP App viewer HTML for
+  /// [widgetPreviewViewerUri] and records resource-read analytics.
   ReadResourceResult _readWidgetPreviewViewerResource(
     ReadResourceRequest request,
   ) {
@@ -517,13 +533,14 @@ base mixin WidgetPreviewSupport
     );
     watch.stop();
     _trySendReadResourceAnalytics(
-      kind: ResourceKind.widgetPreviewViewer,
+      kind: .widgetPreviewViewer,
       length: result.contents.length,
       elapsedMilliseconds: watch.elapsedMilliseconds,
     );
     return result;
   }
 
+  /// Sends a best-effort [AnalyticsEvent.readResource] metric for [kind].
   void _trySendReadResourceAnalytics({
     required int elapsedMilliseconds,
     required ResourceKind kind,
@@ -543,10 +560,12 @@ base mixin WidgetPreviewSupport
         ),
       );
     } on Object catch (e) {
-      log(LoggingLevel.warning, 'Error sending analytics event: $e');
+      log(.warning, 'Error sending analytics event: $e');
     }
   }
 
+  /// Handles [listWidgetPreviewsTool] by resolving or starting a preview
+  /// session and querying `listPreviews` over DTD.
   Future<CallToolResult> _listWidgetPreviews(CallToolRequest request) async {
     final (
       :activeRootCount,
@@ -579,7 +598,7 @@ base mixin WidgetPreviewSupport
             ParameterNames.sync: sync,
           },
         );
-        final previews = _extractMapList(response.result[_previewsKey]);
+        final previews = _extractPreviewEntries(response.result[_previewsKey]);
         return CallToolResult(
             content: [Content.text(text: _formatPreviewListText(previews))],
             structuredContent: {_previewsKey: previews},
@@ -592,6 +611,9 @@ base mixin WidgetPreviewSupport
     );
   }
 
+  /// Runs [operation] against a resolved preview session for [normalizedRoot],
+  /// performing a single eviction and respawn or DTD re-probe if a warm
+  /// session has disconnected or hung.
   Future<CallToolResult> _executeWithSessionRecovery({
     required int activeRootCount,
     required String context,
@@ -619,13 +641,13 @@ base mixin WidgetPreviewSupport
       if (failedSession == null ||
           !_isRecoverableSessionFailure(error, failedSession.dtd)) {
         if (error is! _ServiceDisappearedException) {
-          log(LoggingLevel.error, '$context: $error\n$stackTrace');
+          log(.error, '$context: $error\n$stackTrace');
         }
         return _errorResultFromException(error, context: context);
       }
 
       log(
-        LoggingLevel.warning,
+        .warning,
         '$context encountered hung or disconnected preview session '
         '(ownsProcess: ${failedSession.ownsProcess}): $error. '
         'Attempting single recovery.',
@@ -648,7 +670,7 @@ base mixin WidgetPreviewSupport
             await _evictSession(rootKey, respawnedSession);
           }
           log(
-            LoggingLevel.error,
+            .error,
             '$context failed after headless respawn retry: '
             '$retryError\n$retryStack',
           );
@@ -682,7 +704,7 @@ base mixin WidgetPreviewSupport
         if (retryError is! _ServiceDisappearedException ||
             !retryError.isTransientScaffold) {
           log(
-            LoggingLevel.error,
+            .error,
             '$context failed after external DTD re-probe: '
             '$retryError\n$retryStack',
           );
@@ -708,6 +730,8 @@ base mixin WidgetPreviewSupport
     }
   }
 
+  /// Handles [stopWidgetPreviewTool] by terminating any warm or starting
+  /// headless widget preview process owned for `root`.
   Future<CallToolResult> _stopWidgetPreview(CallToolRequest request) async {
     final (
       :errorResult,
@@ -803,30 +827,34 @@ base mixin WidgetPreviewSupport
   }
 }
 
-/// Parses `DART_MCP_LIVE_PREVIEW_PANE` JSON config.
+/// Parses the `DART_MCP_LIVE_PREVIEW_PANE` JSON configuration.
+///
+/// Expects a JSON object containing non-empty `method` and `uri` strings plus
+/// an optional `params` JSON object, returning `null` if [raw] is null or
+/// whitespace-only, or throwing a [FormatException] on invalid input.
 @visibleForTesting
 Map<String, Object?>? parseLivePreviewPaneEnv(String? raw) {
   final trimmed = raw?.trim();
   if (trimmed == null || trimmed.isEmpty) return null;
   final decoded = jsonDecode(trimmed);
   if (decoded case {
-    'method': final String method,
-    'uri': final String uri,
+    ParameterNames.method: final String method,
+    _uriKey: final String uri,
   } when method.isNotEmpty && uri.isNotEmpty) {
-    final rawParams = decoded['params'];
+    final rawParams = decoded[_paramsKey];
     if (rawParams != null && rawParams is! Map<String, Object?>) {
       throw const FormatException(
-        '$_livePreviewPaneEnvVar "params" must be a JSON object.',
+        '$_livePreviewPaneEnvVar "$_paramsKey" must be a JSON object.',
       );
     }
     return {
-      'method': method,
-      'uri': uri,
-      if (rawParams is Map<String, Object?>) 'params': rawParams,
+      ParameterNames.method: method,
+      _uriKey: uri,
+      if (rawParams is Map<String, Object?>) _paramsKey: rawParams,
     };
   }
   throw const FormatException(
     '$_livePreviewPaneEnvVar must be a JSON object with non-empty '
-    '"method" and "uri" strings.',
+    '"${ParameterNames.method}" and "$_uriKey" strings.',
   );
 }

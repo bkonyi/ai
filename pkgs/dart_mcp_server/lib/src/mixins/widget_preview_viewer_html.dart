@@ -10,6 +10,10 @@ import 'widget_preview_viewer_styles.dart';
 
 /// Builds the self-contained SEP-1865 MCP App HTML document for
 /// `ui://widget-preview/viewer.html`.
+///
+/// When [livePreviewPaneRpc] is provided, embeds host JSON-RPC metadata so the
+/// viewer's live preview button can open a docked IDE pane before falling back
+/// to `ui/open-link`.
 String buildWidgetPreviewViewerHtml({
   Map<String, Object?>? livePreviewPaneRpc,
 }) {
@@ -24,6 +28,7 @@ String buildWidgetPreviewViewerHtml({
       widgetPreviewViewerScriptTail;
 }
 
+/// Static DOM markup and `<script>` opening prefix preceding `LIVE_PANE_RPC`.
 const _widgetPreviewViewerBodyPrefix = r'''
 <body>
 <div id="app-root">
@@ -130,6 +135,8 @@ const _widgetPreviewViewerBodyPrefix = r'''
 
   const LIVE_PANE_RPC = ''';
 
+/// Core viewer constants, DOM element bindings, gallery layout, and stage
+/// rendering routines following the embedded `LIVE_PANE_RPC` literal.
 const _widgetPreviewViewerBodyAndCoreScript =
     r''';
 

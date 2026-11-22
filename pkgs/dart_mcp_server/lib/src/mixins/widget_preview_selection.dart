@@ -43,19 +43,26 @@ const _pngSignatureBytes = <int>[
   0x0A,
 ];
 
+/// Validated selection entry stored in memory for
+/// [WidgetPreviewSupport.widgetPreviewSelectionUri].
 typedef _StoredSelectionEntry = ({
   String? croppedImageBase64,
   int index,
   Map<String, Object?> resourceJson,
 });
 
+/// Timestamped batch of validated selection entries scoped to a project root.
 typedef _StoredSelectionSnapshot = ({
   List<_StoredSelectionEntry> entries,
   String? projectRoot,
   String updatedAt,
 });
 
+/// Persistence and MCP resource serving for interactive widget preview region
+/// and point selections.
 extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
+  /// Validates and stores selections submitted by the MCP App viewer via
+  /// [WidgetPreviewSupport.saveWidgetPreviewSelectionTool].
   Future<CallToolResult> _saveWidgetPreviewSelection(
     CallToolRequest request,
   ) async {
@@ -164,13 +171,15 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
     );
     watch.stop();
     _trySendReadResourceAnalytics(
-      kind: ResourceKind.widgetPreviewSelection,
+      kind: .widgetPreviewSelection,
       length: result.contents.length,
       elapsedMilliseconds: watch.elapsedMilliseconds,
     );
     return result;
   }
 
+  /// Resolves an optional `projectRoot` argument (or falls back to a single
+  /// active workspace root) when storing selection snapshots.
   Future<({CallToolResult? errorResult, String? normalizedRoot})>
   _resolveSelectionProjectRoot(String? rawRoot) async {
     final trimmed = rawRoot?.trim();
@@ -200,6 +209,8 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
         : (errorResult: null, normalizedRoot: validated.normalizedRoot);
   }
 
+  /// Returns the normalized path of the sole registered workspace root when
+  /// exactly one valid local root is active, or `null` otherwise.
   Future<String?> _tryResolveSingleKnownRootPath() async {
     final List<Root> currentKnownRoots;
     try {
@@ -219,10 +230,13 @@ extension _WidgetPreviewSelectionMethods on WidgetPreviewSupport {
   }
 }
 
+/// Builds an argument-validation error [CallToolResult] for selection tools.
 CallToolResult _selectionArgumentError(String message) =>
     CallToolResult(content: [Content.text(text: message)], isError: true)
-      ..failureReason = CallToolFailureReason.argumentError;
+      ..failureReason = .argumentError;
 
+/// Parses and validates raw selection objects, including PNG crop headers and
+/// per-crop / total byte limits.
 ({List<_StoredSelectionEntry> entries, String? errorMessage})
 _parseSelectionEntries(List<Object?> rawSelections) {
   final entries = <_StoredSelectionEntry>[];
@@ -241,14 +255,17 @@ _parseSelectionEntries(List<Object?> rawSelections) {
         if (key is String) key: value,
     };
 
-    final rawKind = map[_kindKey];
-    if (rawKind != null && rawKind != _regionKind && rawKind != _pointKind) {
+    final kind = switch (map[_kindKey]) {
+      null || _regionKind => _regionKind,
+      _pointKind => _pointKind,
+      _ => null,
+    };
+    if (kind == null) {
       return fail(
         'Invalid `$_kindKey` at selection index $i: expected "$_regionKind" or '
         '"$_pointKind".',
       );
     }
-    final kind = rawKind == _pointKind ? _pointKind : _regionKind;
 
     final rawPreviewId = map[ParameterNames.previewId];
     if (rawPreviewId != null && rawPreviewId is! String) {
@@ -390,6 +407,8 @@ _parseSelectionEntries(List<Object?> rawSelections) {
   return (entries: entries, errorMessage: null);
 }
 
+/// Parses and validates the optional `widgets` metadata list attached to a
+/// selection entry.
 ({String? errorMessage, List<Map<String, Object?>>? items})
 _parseOptionalSelectedWidgets(
   Object? rawWidgets, {
@@ -426,21 +445,24 @@ _parseOptionalSelectedWidgets(
     final widgetName = rawWidget[_widgetKey];
     final keyVal = rawWidget[_keyKey];
     final textVal = rawWidget[_textKey];
-    final x = _extractOptionalInt(rawWidget[_xKey]);
-    final y = _extractOptionalInt(rawWidget[_yKey]);
-    final width = _extractOptionalInt(rawWidget[ParameterNames.width], min: 0);
+    final x = _extractOptionalInt(rawWidget[_xKey]).value;
+    final y = _extractOptionalInt(rawWidget[_yKey]).value;
+    final width = _extractOptionalInt(
+      rawWidget[ParameterNames.width],
+      min: 0,
+    ).value;
     final height = _extractOptionalInt(
       rawWidget[ParameterNames.height],
       min: 0,
-    );
+    ).value;
     if (widgetName is! String ||
         widgetName.isEmpty ||
         (keyVal != null && keyVal is! String) ||
         (textVal != null && textVal is! String) ||
-        x.value == null ||
-        y.value == null ||
-        width.value == null ||
-        height.value == null) {
+        x == null ||
+        y == null ||
+        width == null ||
+        height == null) {
       return (
         errorMessage:
             'Invalid widget entry $j at selection index $selectionIndex.',
@@ -451,15 +473,17 @@ _parseOptionalSelectedWidgets(
       _widgetKey: widgetName,
       if (keyVal is String && keyVal.isNotEmpty) _keyKey: keyVal,
       if (textVal is String && textVal.isNotEmpty) _textKey: textVal,
-      _xKey: x.value!,
-      _yKey: y.value!,
-      ParameterNames.width: width.value!,
-      ParameterNames.height: height.value!,
+      _xKey: x,
+      _yKey: y,
+      ParameterNames.width: width,
+      ParameterNames.height: height,
     });
   }
   return (errorMessage: null, items: parsed);
 }
 
+/// Extracts an optional finite number rounded to an `int` (enforcing [min]
+/// when provided), marking non-numeric or out-of-range values invalid.
 ({bool valid, int? value}) _extractOptionalInt(Object? raw, {int? min}) =>
     switch (raw) {
       null => (valid: true, value: null),
@@ -470,6 +494,8 @@ _parseOptionalSelectedWidgets(
       _ => (valid: false, value: null),
     };
 
+/// Extracts an optional positive finite `double`, marking non-numeric or
+/// non-positive values invalid.
 ({bool valid, double? value}) _extractOptionalPositiveDouble(Object? raw) =>
     switch (raw) {
       null => (valid: true, value: null),
@@ -480,6 +506,8 @@ _parseOptionalSelectedWidgets(
       _ => (valid: false, value: null),
     };
 
+/// Decodes [rawBase64] (after stripping any `data:` prefix), verifies the
+/// 8-byte PNG header signature, and returns normalized base64 plus byte length.
 ({String base64Data, int byteLength})? _validatePngBase64(String rawBase64) {
   final stripped = _stripDataUriPrefix(rawBase64)?.trim();
   if (stripped == null || stripped.isEmpty) return null;

@@ -14,9 +14,12 @@ const _unknownOptionMarkers = <String>[
   'cannot find option',
 ];
 
+/// Callback that terminates a spawned `flutter` wrapper process and any
+/// distinct inner `flutter_tools` PID.
 typedef _ProcessGroupTerminator =
     Future<bool> Function({required int? processPid, required int? toolPid});
 
+/// Parsed metadata emitted by `widget_preview.started` in `--machine` mode.
 typedef _StartedPreviewEvent = ({
   Uri dtdUri,
   String previewService,
@@ -24,7 +27,10 @@ typedef _StartedPreviewEvent = ({
   String? webPreviewUri,
 });
 
+/// Lifecycle management for warm `flutter widget-preview start --headless`
+/// child processes.
 extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
+  /// Closes [session]'s DTD connection and terminates its process tree.
   Future<bool> _disposeHeadlessSession(_HeadlessPreviewSession session) async {
     if (session.disposed) return true;
     session.disposed = true;
@@ -35,6 +41,7 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
     );
   }
 
+  /// Disposes [session]'s owned headless process or transient DTD connection.
   Future<void> _evictSession(
     String rootKey,
     _ResolvedPreviewSession session,
@@ -46,6 +53,8 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Removes [session] from [_headlessSessions] if still current for [rootKey]
+  /// and disposes its resources.
   Future<void> _evictHeadlessSession(
     String rootKey,
     _HeadlessPreviewSession session,
@@ -56,6 +65,8 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
     await _disposeHeadlessSession(session);
   }
 
+  /// Terminates [toolPid] (when distinct) and [processPid], returning `true`
+  /// if at least one target process was killed or none were active.
   Future<bool> _terminateProcessGroup({
     required int? processPid,
     required int? toolPid,
@@ -72,6 +83,8 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
     return anyKilled;
   }
 
+  /// Kills [pid], using `taskkill /F /T` on Windows first so child Chrome and
+  /// `flutter_tools` processes do not outlive the wrapper script.
   Future<bool> _terminateSinglePid(int pid) async {
     if (isWindows) {
       try {
@@ -90,6 +103,8 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
     return processManager.killPid(pid);
   }
 
+  /// Starts a warm headless session for [normalizedRoot], deduplicating
+  /// concurrent startups on the same root via [_pendingHeadlessSessions].
   Future<_ResolvedPreviewSession> _startOrJoinHeadlessSession(
     String normalizedRoot,
   ) async {
@@ -104,6 +119,8 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
     return _wrapHeadlessSession(rootKey, await pendingFuture)..coldStart = true;
   }
 
+  /// Wraps a cached or newly started [headless] daemon as a
+  /// [_ResolvedPreviewSession].
   _ResolvedPreviewSession _wrapHeadlessSession(
     String rootKey,
     _HeadlessPreviewSession headless,
@@ -117,6 +134,9 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
     webPreviewUri: headless.webPreviewUri,
   );
 
+  /// Spawns `flutter widget-preview start --headless --machine` in
+  /// [normalizedRoot], waits for `widget_preview.started`, and verifies DTD
+  /// connectivity.
   Future<_HeadlessPreviewSession> _startHeadlessSession(
     String normalizedRoot,
   ) async {
@@ -141,7 +161,7 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
         ],
         workingDirectory: normalizedRoot,
         runInShell: isWindows && flutterExecutable.endsWith(_batExtension),
-        mode: ProcessStartMode.normal,
+        mode: .normal,
       );
       attempt.process = process;
       if (_isShuttingDown || attempt.cancelled) {
@@ -170,13 +190,15 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
         required bool isError,
       }) {
         final label = isError ? 'stderr' : 'stdout';
-        final level = isError ? LoggingLevel.warning : LoggingLevel.debug;
         return stream
             .transform(_lenientUtf8Decoder)
             .transform(const LineSplitter())
             .listen(
               (line) {
-                log(level, '[widget-preview $label ${process.pid}]: $line');
+                log(
+                  isError ? .warning : .debug,
+                  '[widget-preview $label ${process.pid}]: $line',
+                );
                 if (startedCompleter.isCompleted) return;
                 if (logs.length >= _maxCollectedLogLines) logs.removeAt(0);
                 logs.add('[$label] $line');
@@ -203,7 +225,7 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
               },
               onError: (Object error, StackTrace stackTrace) {
                 log(
-                  LoggingLevel.warning,
+                  .warning,
                   '[widget-preview $label error ${process.pid}]: '
                   '$error\n$stackTrace',
                 );
@@ -267,22 +289,21 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
         }),
       );
 
-      final started = await startedCompleter.future.timeout(
-        headlessStartupTimeout,
-      );
-      dtd = await dtdConnector(started.dtdUri);
+      final (:dtdUri, :previewService, :scaffoldService, :webPreviewUri) =
+          await startedCompleter.future.timeout(headlessStartupTimeout);
+      dtd = await dtdConnector(dtdUri);
 
       // Verify DTD connection is healthy by querying registered services.
       await dtd.getRegisteredServices().timeout(rpcTimeout);
 
       final session = _HeadlessPreviewSession(
         dtd: dtd,
-        dtdUri: started.dtdUri,
-        previewService: started.previewService,
+        dtdUri: dtdUri,
+        previewService: previewService,
         process: process,
-        scaffoldService: started.scaffoldService,
+        scaffoldService: scaffoldService,
         toolPid: attempt.toolPid,
-        webPreviewUri: started.webPreviewUri,
+        webPreviewUri: webPreviewUri,
       );
 
       if (_isShuttingDown || attempt.cancelled || exitedCode != null) {
@@ -321,6 +342,7 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Resolves the `flutter` executable path from [sdk] or `PATH`.
   String _resolveFlutterExecutable() {
     if (sdk.flutterSdkPath != null) return sdk.flutterExecutablePath;
     final fallback = isWindows ? _flutterBatExecutable : _flutterExecutable;
@@ -330,6 +352,8 @@ extension _WidgetPreviewHeadlessMethods on WidgetPreviewSupport {
   }
 }
 
+/// Whether CLI stderr/stdout [output] indicates that `--headless` is not a
+/// recognized `flutter widget-preview start` flag.
 bool _isUnknownHeadlessOptionOutput(String output) {
   final lower = output.toLowerCase();
   return lower.contains(_couldNotFindOptionMarker) ||
@@ -337,6 +361,8 @@ bool _isUnknownHeadlessOptionOutput(String output) {
           _unknownOptionMarkers.any(lower.contains));
 }
 
+/// Decodes a `--machine` JSON event line (either a single object or list of
+/// objects), ignoring non-JSON log lines.
 List<Map<String, Object?>> _decodeMachineEventObjects(String line) {
   final trimmed = line.trim();
   if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) {
@@ -356,6 +382,8 @@ List<Map<String, Object?>> _decodeMachineEventObjects(String line) {
   }
 }
 
+/// Extracts and validates the first `widget_preview.started` event in [events],
+/// throwing on missing fields or non-loopback DTD URIs.
 _StartedPreviewEvent? _inspectStartedEvents(List<Map<String, Object?>> events) {
   for (final item in events) {
     if (item[_eventKey] != _widgetPreviewStartedEvent) continue;
@@ -381,25 +409,33 @@ _StartedPreviewEvent? _inspectStartedEvents(List<Map<String, Object?>> events) {
         '${missingFields.join(", ")}',
       );
     }
-    final dtdUri = Uri.tryParse(dtdUriString as String);
-    if (dtdUri == null || !_isAllowedDtdUri(dtdUri)) {
-      throw _HeadlessStartupException(
-        'Invalid or non-loopback $_dtdUriKey in '
-        '$_widgetPreviewStartedEvent: "$dtdUriString".',
+    if (params case {
+      _dtdUriKey: final String validDtdUri,
+      _previewServiceKey: final String validPreviewService,
+      _scaffoldServiceKey: final String validScaffoldService,
+    }) {
+      final dtdUri = Uri.tryParse(validDtdUri);
+      if (dtdUri == null || !_isAllowedDtdUri(dtdUri)) {
+        throw _HeadlessStartupException(
+          'Invalid or non-loopback $_dtdUriKey in '
+          '$_widgetPreviewStartedEvent: "$validDtdUri".',
+        );
+      }
+      return (
+        dtdUri: dtdUri,
+        previewService: validPreviewService,
+        scaffoldService: validScaffoldService,
+        webPreviewUri: _sanitizeWebPreviewUri(
+          params[_urlKey] ?? params[_appUrlKey],
+        ),
       );
     }
-    return (
-      dtdUri: dtdUri,
-      previewService: previewService as String,
-      scaffoldService: scaffoldService as String,
-      webPreviewUri: _sanitizeWebPreviewUri(
-        params[_urlKey] ?? params[_appUrlKey],
-      ),
-    );
   }
   return null;
 }
 
+/// State of a warm headless `flutter widget-preview` daemon spawned and owned
+/// by [WidgetPreviewSupport].
 final class _HeadlessPreviewSession {
   _HeadlessPreviewSession({
     required this.dtd,
@@ -411,23 +447,51 @@ final class _HeadlessPreviewSession {
     this.webPreviewUri,
   });
 
+  /// Connected DTD client for this headless daemon.
   final DartToolingDaemon dtd;
+
+  /// Loopback WebSocket URI of the daemon's DTD instance.
   final Uri dtdUri;
+
+  /// Registered `widget-preview` DTD service name.
   final String previewService;
+
+  /// Spawned `flutter widget-preview start --headless` child process.
   final Process process;
+
+  /// Registered `PreviewScaffold` DTD service name.
   final String scaffoldService;
+
+  /// Inner `flutter_tools` PID reported by `widget_preview.initializing`, when
+  /// distinct from [process]'s wrapper PID.
   final int? toolPid;
+
+  /// HTTP URL of the local widget preview web server, if reported.
   String? webPreviewUri;
+
+  /// Whether this session has already been disposed.
   bool disposed = false;
 }
 
+/// Tracks an in-progress headless startup so `stop_widget_preview` or server
+/// shutdown can cancel and kill it before `widget_preview.started` arrives.
 final class _StartingHeadlessAttempt {
+  /// Whether cancellation has been requested for this startup attempt.
   bool cancelled = false;
+
   bool _killed = false;
+
+  /// Spawned child process, once `processManager.start` completes.
   Process? process;
+
+  /// Inner `flutter_tools` PID reported by `widget_preview.initializing`.
   int? toolPid;
+
+  /// Optional callback invoked immediately when [cancel] is called.
   void Function()? onCancel;
 
+  /// Marks this startup attempt as cancelled and terminates any spawned process
+  /// via [terminator].
   Future<bool> cancel(_ProcessGroupTerminator terminator) async {
     cancelled = true;
     onCancel?.call();
@@ -437,6 +501,7 @@ final class _StartingHeadlessAttempt {
     return terminator(processPid: activeProcess?.pid, toolPid: toolPid);
   }
 
+  /// Terminates any spawned process via [terminator] if not already killed.
   Future<void> killIfNotKilled(_ProcessGroupTerminator terminator) async {
     final activeProcess = process;
     if ((activeProcess != null || toolPid != null) && !_killed) {
@@ -446,9 +511,12 @@ final class _StartingHeadlessAttempt {
   }
 }
 
+/// Thrown when `flutter widget-preview start --headless` fails or is cancelled
+/// before completing startup.
 final class _HeadlessStartupException implements Exception {
   _HeadlessStartupException(this.message);
 
+  /// Startup failure description.
   final String message;
 
   @override

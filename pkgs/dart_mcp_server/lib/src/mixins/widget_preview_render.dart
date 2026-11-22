@@ -4,7 +4,51 @@
 
 part of 'widget_preview.dart';
 
+/// Zero-cost typed view over a `capturePreview` DTD RPC response map.
+extension type const _CapturePreviewResult.fromMap(
+  Map<String, Object?> _value
+) {
+  /// Resolved canonical preview identifier.
+  String? get previewId => _value[ParameterNames.previewId] as String?;
+
+  /// Display name of the captured preview, if configured.
+  String? get name => _value[ParameterNames.name] as String?;
+
+  /// Logical width of the rendered preview surface.
+  double? get renderedWidth => (_value[_renderedWidthKey] as num?)?.toDouble();
+
+  /// Logical height of the rendered preview surface.
+  double? get renderedHeight =>
+      (_value[_renderedHeightKey] as num?)?.toDouble();
+
+  /// Device pixel ratio used when rasterizing the PNG snapshot.
+  double? get pixelRatio => (_value[_pixelRatioKey] as num?)?.toDouble();
+
+  /// Active theme brightness (`light` or `dark`), if reported.
+  String? get brightness => _value[ParameterNames.brightness] as String?;
+
+  /// Active text scale factor, if reported.
+  double? get textScaleFactor =>
+      (_value[ParameterNames.textScaleFactor] as num?)?.toDouble();
+
+  /// Explicit error flag reported by the scaffold, if present.
+  bool? get hasErrors => _value[_hasErrorsKey] as bool?;
+
+  /// Returns the base64-encoded PNG image payload with any `data:` URI prefix
+  /// removed.
+  String? normalizedImageBase64() =>
+      _stripDataUriPrefix(_value[_imageBase64Key] as String?);
+
+  /// Extracts build, layout, paint, and accessibility diagnostics recorded
+  /// during capture.
+  List<_PreviewDiagnostic> extractDiagnostics() =>
+      _extractDiagnostics(_value[_diagnosticsKey]);
+}
+
+/// Rendering and gallery capture implementation for [WidgetPreviewSupport].
 extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
+  /// Handles [WidgetPreviewSupport.renderWidgetPreviewTool] for single-preview,
+  /// multi-variant, and project-wide gallery renders.
   Future<CallToolResult> _renderWidgetPreview(CallToolRequest request) async {
     final (
       :activeRootCount,
@@ -55,7 +99,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
                 'when rendering all previews in gallery mode.',
           ),
         ],
-      )..failureReason = CallToolFailureReason.argumentError;
+      )..failureReason = .argumentError;
     }
 
     return _executeWithSessionRecovery(
@@ -75,10 +119,11 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
           );
           syncWatch.stop();
           syncMs = syncWatch.elapsedMilliseconds;
-          if (syncResponse.result[_compileSuccessKey] == false) {
+          final syncResult = syncResponse.result;
+          if (syncResult[_compileSuccessKey] == false) {
             await _tryPopulateWebPreviewUri(session, rpcTimeout: rpcTimeout);
             final compileError =
-                (syncResponse.result[_compileErrorKey] as String?) ??
+                (syncResult[_compileErrorKey] as String?) ??
                 'Failed to compile widget previews.';
             final livePreviewUrl = _buildLivePreviewUrl(
               brightness: brightness,
@@ -88,8 +133,10 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
               webPreviewUri: session.webPreviewUri,
               width: width,
             );
-            final rawErrCount = syncResponse.result[_errorPreviewCountKey];
-            final errorCount = rawErrCount is int ? rawErrCount : 1;
+            final rawErrCount = switch (syncResult[_errorPreviewCountKey]) {
+              final int count => count,
+              _ => null,
+            };
             return CallToolResult(
                 isError: true,
                 content: [Content.text(text: compileError)],
@@ -104,24 +151,24 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
                   ParameterNames.textScaleFactor: ?textScaleFactor,
                   _compileSuccessKey: false,
                   _compileErrorKey: compileError,
-                  if (rawErrCount is int) _errorPreviewCountKey: rawErrCount,
+                  _errorPreviewCountKey: ?rawErrCount,
                   _hasErrorsKey: true,
-                  _diagnosticsKey: [
-                    {
-                      _phaseKey: _compilePhase,
-                      _kindKey: _compileErrorKind,
-                      _severityKey: _severityError,
-                      _summaryKey: compileError,
-                    },
+                  _diagnosticsKey: <_PreviewDiagnostic>[
+                    _PreviewDiagnostic(
+                      kind: _compileErrorKind,
+                      phase: _compilePhase,
+                      severity: _severityError,
+                      summary: compileError,
+                    ),
                   ],
                   _webPreviewUriKey: ?session.webPreviewUri,
                   _livePreviewUrlKey: ?livePreviewUrl,
                 },
               )
-              ..failureReason = CallToolFailureReason.previewRenderErrors
+              ..failureReason = .previewRenderErrors
               ..customMetrics = WidgetPreviewMetrics(
                 coldStart: session.coldStart,
-                errorCount: errorCount,
+                errorCount: rawErrCount ?? 1,
                 previewCount: isGallery ? null : 1,
                 syncMs: syncMs,
               );
@@ -152,7 +199,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             : variants;
         final isMultiVariant = variants.isNotEmpty;
         final variantResults = <Map<String, Object?>>[];
-        final allDiagnostics = <Map<String, Object?>>[];
+        final allDiagnostics = <_PreviewDiagnostic>[];
         final images = <Content>[];
         var resolvedPreviewId = targetPreviewId;
         String? name;
@@ -184,47 +231,38 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             textScaleFactor: variantTextScale,
             width: width,
           );
-          resolvedPreviewId =
-              (result[ParameterNames.previewId] as String?) ??
-              resolvedPreviewId;
-          name ??= result[ParameterNames.name] as String?;
-          final entryWidth = (result[_renderedWidthKey] as num?)?.toDouble();
-          final entryHeight = (result[_renderedHeightKey] as num?)?.toDouble();
+          final _CapturePreviewResult(
+            brightness: resultBrightness,
+            hasErrors: resultHasErrors,
+            name: resultName,
+            pixelRatio: resultPixelRatio,
+            previewId: resultPreviewId,
+            renderedHeight: entryHeight,
+            renderedWidth: entryWidth,
+            textScaleFactor: resultTextScale,
+          ) = result;
+          resolvedPreviewId = resultPreviewId ?? resolvedPreviewId;
+          name ??= resultName;
           renderedWidth ??= entryWidth;
           renderedHeight ??= entryHeight;
-          pixelRatio ??= (result[_pixelRatioKey] as num?)?.toDouble();
-          final entryBrightness =
-              (result[ParameterNames.brightness] as String?) ??
-              variantBrightness;
-          final entryTextScale =
-              (result[ParameterNames.textScaleFactor] as num?)?.toDouble() ??
-              variantTextScale;
+          pixelRatio ??= resultPixelRatio;
+          final entryBrightness = resultBrightness ?? variantBrightness;
+          final entryTextScale = resultTextScale ?? variantTextScale;
           if (!isMultiVariant) {
             resolvedBrightness = entryBrightness;
             resolvedTextScaleFactor = entryTextScale;
           }
 
-          final rawDiagnostics = _extractMapList(result[_diagnosticsKey]);
+          final rawDiagnostics = result.extractDiagnostics();
           final entryDiagnostics = variant == null
               ? rawDiagnostics
-              : [
-                  for (final d in rawDiagnostics)
-                    {
-                      ...d,
-                      _variantKey: variant,
-                      _summaryKey:
-                          '[$variant] ${d[_summaryKey] ?? jsonEncode(d)}',
-                    },
-                ];
+              : [for (final d in rawDiagnostics) d.withVariant(variant)];
           final entryHasErrors =
-              (result[_hasErrorsKey] as bool?) ??
-              _diagnosticsHaveErrors(entryDiagnostics);
+              resultHasErrors ?? entryDiagnostics.any((d) => d.isError);
           if (entryHasErrors) hasErrors = true;
           allDiagnostics.addAll(entryDiagnostics);
 
-          final cleanBase64 = _stripDataUriPrefix(
-            result[_imageBase64Key] as String?,
-          );
+          final cleanBase64 = result.normalizedImageBase64();
           final resolvedImage =
               includeImage && cleanBase64 != null && cleanBase64.isNotEmpty
               ? cleanBase64
@@ -315,14 +353,16 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
                 syncMs: syncMs,
               );
         if (hasErrors) {
-          toolResult.failureReason = CallToolFailureReason.previewRenderErrors;
+          toolResult.failureReason = .previewRenderErrors;
         }
         return toolResult;
       },
     );
   }
 
-  Future<Map<String, Object?>> _callCapturePreview(
+  /// Invokes `capturePreview` on [session]'s scaffold DTD service and wraps the
+  /// response in [_CapturePreviewResult].
+  Future<_CapturePreviewResult> _callCapturePreview(
     _ResolvedPreviewSession session, {
     required String? brightness,
     required double? devicePixelRatio,
@@ -347,9 +387,12 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
         ParameterNames.pumpMs: ?pumpMs,
       },
     );
-    return response.result;
+    return _CapturePreviewResult.fromMap(response.result);
   }
 
+  /// Sequentially captures all previews in [session] into a structured gallery
+  /// payload, deferring thumbnails once the inline payload or time budget is
+  /// reached.
   Future<CallToolResult> _renderWidgetPreviewGallery({
     required String? brightness,
     required double? devicePixelRatio,
@@ -369,12 +412,12 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
       _listPreviewsMethod,
       params: {ParameterNames.sync: false},
     );
-    final previews = _extractMapList(listResponse.result[_previewsKey]);
-    if (previews.any((entry) => entry[_hasErrorKey] != true)) {
+    final previews = _extractPreviewEntries(listResponse.result[_previewsKey]);
+    if (previews.any((entry) => !entry.hasError)) {
       await _ensureScaffoldReady(session, sync: sync);
     }
 
-    final galleryItems = <Map<String, Object?>>[];
+    final galleryItems = <_GalleryPreviewItem>[];
     final galleryStopwatch = Stopwatch()..start();
     var errorCount = 0;
     var deferredCount = 0;
@@ -384,23 +427,28 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
     var hasRpcError = false;
 
     for (final entry in previews) {
-      final entryId =
-          (entry[_idKey] as String?) ??
-          (entry[ParameterNames.previewId] as String?) ??
-          '';
-      final entryName = entry[ParameterNames.name] as String?;
-      final group = entry[_groupKey] as String?;
-      final functionName = entry[_functionNameKey] as String?;
-      final entryWidth = (entry[ParameterNames.width] as num?)?.toDouble();
-      final entryHeight = (entry[ParameterNames.height] as num?)?.toDouble();
+      final _PreviewEntry(
+        brightness: entryBrightness,
+        errorMessage: entryErrorMessage,
+        :functionName,
+        :group,
+        :hasError,
+        height: rawEntryHeight,
+        name: entryName,
+        :resolvedId,
+        textScaleFactor: entryTextScale,
+        width: rawEntryWidth,
+      ) = entry;
+      final entryId = resolvedId ?? '';
+      final entryWidth = rawEntryWidth?.toDouble();
+      final entryHeight = rawEntryHeight?.toDouble();
 
-      if (entry[_hasErrorKey] == true) {
+      if (hasError) {
         errorCount++;
         final errorMessage =
-            (entry[_errorMessageKey] as String?) ??
-            'Preview has a compile error.';
+            entryErrorMessage ?? 'Preview has a compile error.';
         galleryItems.add(
-          _buildGalleryErrorItem(
+          _GalleryPreviewItem.error(
             errorMessage: errorMessage,
             functionName: functionName,
             group: group,
@@ -421,7 +469,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
         errorCount++;
         hasRpcError = true;
         galleryItems.add(
-          _buildGalleryErrorItem(
+          _GalleryPreviewItem.error(
             functionName: functionName,
             group: group,
             id: '',
@@ -437,19 +485,17 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
       if (galleryStopwatch.elapsed >= galleryCaptureTimeout) {
         skippedCount++;
         if (includeImage) deferredCount++;
-        galleryItems.add({
-          _idKey: entryId,
-          ParameterNames.previewId: entryId,
-          ParameterNames.name: ?entryName,
-          _groupKey: ?group,
-          _functionNameKey: ?functionName,
-          ParameterNames.width: ?entryWidth,
-          ParameterNames.height: ?entryHeight,
-          _captureSkippedKey: true,
-          if (includeImage) _imageDeferredKey: true,
-          _hasErrorsKey: false,
-          _diagnosticsKey: const <Map<String, Object?>>[],
-        });
+        galleryItems.add(
+          _GalleryPreviewItem.skipped(
+            functionName: functionName,
+            group: group,
+            height: entryHeight,
+            id: entryId,
+            includeImage: includeImage,
+            name: entryName,
+            width: entryWidth,
+          ),
+        );
         continue;
       }
 
@@ -466,22 +512,26 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
           textScaleFactor: textScaleFactor,
           width: width,
         );
-        final resolvedPreviewId =
-            (result[ParameterNames.previewId] as String?) ?? entryId;
-        final renderedWidth = (result[_renderedWidthKey] as num?)?.toDouble();
-        final renderedHeight = (result[_renderedHeightKey] as num?)?.toDouble();
-        final diagnostics = _extractMapList(result[_diagnosticsKey]);
+        final _CapturePreviewResult(
+          brightness: resultBrightness,
+          hasErrors: resultHasErrors,
+          name: resultName,
+          :pixelRatio,
+          previewId: resultPreviewId,
+          :renderedHeight,
+          :renderedWidth,
+          textScaleFactor: resultTextScale,
+        ) = result;
+        final diagnostics = result.extractDiagnostics();
+        final resolvedPreviewId = resultPreviewId ?? entryId;
         final itemHasErrors =
-            (result[_hasErrorsKey] as bool?) ??
-            _diagnosticsHaveErrors(diagnostics);
+            resultHasErrors ?? diagnostics.any((d) => d.isError);
         if (itemHasErrors) errorCount++;
 
         String? inlineImageBase64;
         var imageDeferred = false;
         if (shouldRequestImage) {
-          final cleanBase64 = _stripDataUriPrefix(
-            result[_imageBase64Key] as String?,
-          );
+          final cleanBase64 = result.normalizedImageBase64();
           if (cleanBase64 != null && cleanBase64.isNotEmpty) {
             if (totalInlineImageChars + cleanBase64.length <=
                 _maxInlineGalleryImageChars) {
@@ -500,34 +550,31 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
         } else if (includeImage &&
             (renderedWidth ?? 0) > 0 &&
             (renderedHeight ?? 0) > 0 &&
-            !_hasBlockingBuildOrLayoutError(diagnostics)) {
+            !diagnostics.any((d) => d.isBlockingBuildOrLayout)) {
           imageDeferred = true;
           deferredCount++;
         }
 
-        galleryItems.add({
-          _idKey: resolvedPreviewId,
-          ParameterNames.previewId: resolvedPreviewId,
-          ParameterNames.name:
-              ?(result[ParameterNames.name] as String?) ?? entryName,
-          _groupKey: ?group,
-          _functionNameKey: ?functionName,
-          _renderedWidthKey: ?renderedWidth,
-          _renderedHeightKey: ?renderedHeight,
-          _pixelRatioKey: ?(result[_pixelRatioKey] as num?)?.toDouble(),
-          ParameterNames.brightness:
-              ?(result[ParameterNames.brightness] as String?) ??
-              brightness ??
-              (entry[ParameterNames.brightness] as String?),
-          ParameterNames.textScaleFactor:
-              ?(result[ParameterNames.textScaleFactor] as num?)?.toDouble() ??
-              textScaleFactor ??
-              (entry[ParameterNames.textScaleFactor] as num?)?.toDouble(),
-          _imageBase64Key: ?inlineImageBase64,
-          if (imageDeferred) _imageDeferredKey: true,
-          _hasErrorsKey: itemHasErrors,
-          _diagnosticsKey: diagnostics,
-        });
+        galleryItems.add(
+          _GalleryPreviewItem.fromMap({
+            _idKey: resolvedPreviewId,
+            ParameterNames.previewId: resolvedPreviewId,
+            ParameterNames.name: ?(resultName ?? entryName),
+            _groupKey: ?group,
+            _functionNameKey: ?functionName,
+            _renderedWidthKey: ?renderedWidth,
+            _renderedHeightKey: ?renderedHeight,
+            _pixelRatioKey: ?pixelRatio,
+            ParameterNames.brightness:
+                ?(resultBrightness ?? brightness ?? entryBrightness),
+            ParameterNames.textScaleFactor:
+                ?(resultTextScale ?? textScaleFactor ?? entryTextScale),
+            _imageBase64Key: ?inlineImageBase64,
+            if (imageDeferred) _imageDeferredKey: true,
+            _hasErrorsKey: itemHasErrors,
+            _diagnosticsKey: diagnostics,
+          }),
+        );
       } on Object catch (error) {
         if (error is _UnsupportedFlutterVersionException ||
             (error is _ServiceDisappearedException &&
@@ -543,7 +590,7 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
           _ => '$error',
         };
         galleryItems.add(
-          _buildGalleryErrorItem(
+          _GalleryPreviewItem.error(
             functionName: functionName,
             group: group,
             height: entryHeight,
@@ -605,13 +652,15 @@ extension _WidgetPreviewRenderMethods on WidgetPreviewSupport {
             syncMs: syncMs,
           );
     if (hasRpcError) {
-      toolResult.failureReason = CallToolFailureReason.wrappedServiceIssue;
+      toolResult.failureReason = .wrappedServiceIssue;
     } else if (hasErrors) {
-      toolResult.failureReason = CallToolFailureReason.previewRenderErrors;
+      toolResult.failureReason = .previewRenderErrors;
     }
     return toolResult;
   }
 
+  /// Ensures [session]'s scaffold service has connected and registered
+  /// `capturePreview` before capturing snapshots.
   Future<void> _ensureScaffoldReady(
     _ResolvedPreviewSession session, {
     required bool sync,

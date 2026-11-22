@@ -13,7 +13,35 @@ const _rpcRecoverableMarkers = <String>[
   'client closed',
 ];
 
+/// Zero-cost typed view over a `getServiceInfo` DTD RPC response map.
+extension type const _PreviewServiceInfo.fromMap(Map<String, Object?> _value) {
+  /// Filesystem path of the Flutter project or workspace root served by this
+  /// preview daemon.
+  String? get projectRoot => _value[_projectRootKey] as String?;
+
+  /// Registered DTD service name for the widget preview daemon.
+  String? get previewService => _value[_previewServiceKey] as String?;
+
+  /// Registered DTD service name for the web preview scaffold client.
+  String? get scaffoldService => _value[_scaffoldServiceKey] as String?;
+
+  /// DTD event stream name emitting scaffold connection lifecycle events.
+  String? get scaffoldStream => _value[_scaffoldStreamKey] as String?;
+
+  /// Whether the web preview scaffold has connected to the daemon.
+  bool get scaffoldConnected => _value[_scaffoldConnectedKey] == true;
+
+  /// Parses and validates the `http://` or `https://` web preview server URI,
+  /// if reported.
+  String? parseWebPreviewUri() => _sanitizeWebPreviewUri(
+    _value[_webPreviewUriKey] ?? _value[_urlKey] ?? _value[_appUrlKey],
+  );
+}
+
+/// DTD session discovery, scaffold synchronization, and RPC error handling for
+/// [WidgetPreviewSupport].
 extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
+  /// Invokes [method] on [session]'s widget preview daemon DTD service.
   Future<DTDResponse> _callPreviewService(
     _ResolvedPreviewSession session,
     String method, {
@@ -28,6 +56,8 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     service: session.previewService,
   );
 
+  /// Invokes [method] on [session]'s preview scaffold DTD service, probing
+  /// whether `previewService` is still alive if the scaffold disappears.
   Future<DTDResponse> _callScaffoldService(
     _ResolvedPreviewSession session,
     String method, {
@@ -55,6 +85,8 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Distinguishes a transient scaffold reload (when `previewService` is still
+  /// responsive) from a dead headless session that should be evicted.
   Future<void> _handleDisappearedScaffold(
     _ResolvedPreviewSession session,
     RpcException cause,
@@ -78,6 +110,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Evicts [session]'s owned headless process if one is attached.
   Future<void> _evictHeadlessIfPresent(_ResolvedPreviewSession session) async {
     if (session case _ResolvedPreviewSession(
       :final headlessRootKey?,
@@ -87,6 +120,9 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Executes DTD RPC [action], classifying missing methods as either an
+  /// unsupported Flutter SDK version (if [service] is still registered) or a
+  /// disappeared service, and evicting broken owned sessions.
   Future<T> _runDtdRpc<T>(
     _ResolvedPreviewSession session, {
     required Future<T> Function() action,
@@ -116,6 +152,8 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Returns whether [serviceName] is currently registered on [dtd], or `null`
+  /// if querying `getRegisteredServices` fails.
   Future<bool?> _isServiceRegistered(
     DartToolingDaemon dtd,
     String serviceName,
@@ -129,6 +167,9 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Checks whether [session]'s scaffold service has registered
+  /// `capturePreview`, throwing [_UnsupportedFlutterVersionException] when a
+  /// connected scaffold registers other methods without `capturePreview`.
   Future<bool> _isScaffoldReady(
     _ResolvedPreviewSession session, {
     required bool scaffoldConnected,
@@ -155,19 +196,23 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     return false;
   }
 
+  /// Waits until [session]'s web preview scaffold reports `scaffoldConnected`
+  /// and registers `capturePreview`, combining DTD stream notifications with
+  /// bounded polling up to [scaffoldConnectTimeout].
   Future<void> _ensureScaffoldConnected(_ResolvedPreviewSession session) async {
-    final initialInfo = await _callPreviewService(
+    final initialResponse = await _callPreviewService(
       session,
       _getServiceInfoMethod,
     );
-    _updateWebPreviewUri(session, initialInfo.result);
-    if ((initialInfo.result[_scaffoldConnectedKey] as bool? ?? false) &&
+    final initialInfo = _PreviewServiceInfo.fromMap(initialResponse.result);
+    _updateWebPreviewUri(session, initialInfo);
+    if (initialInfo.scaffoldConnected &&
         await _isScaffoldReady(session, scaffoldConnected: true)) {
       return;
     }
 
     final scaffoldStream =
-        (initialInfo.result[_scaffoldStreamKey] as String?) ??
+        initialInfo.scaffoldStream ??
         _deriveScaffoldStreamName(session.previewService);
     var wakeSignal = Completer<void>();
     final subscriptions = <StreamSubscription<DTDEvent>>[];
@@ -186,10 +231,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
         subscribedStreams.add(streamId);
       } on RpcException catch (e) {
         if (e.code != RpcErrorCodes.kStreamAlreadySubscribed) {
-          log(
-            LoggingLevel.debug,
-            'Failed listening to DTD stream $streamId: $e',
-          );
+          log(.debug, 'Failed listening to DTD stream $streamId: $e');
         }
       }
     }
@@ -203,14 +245,18 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
       );
 
       while (true) {
-        final info = await _callPreviewService(session, _getServiceInfoMethod);
-        _updateWebPreviewUri(session, info.result);
-        if ((info.result[_scaffoldConnectedKey] as bool? ?? false) &&
+        final response = await _callPreviewService(
+          session,
+          _getServiceInfoMethod,
+        );
+        final info = _PreviewServiceInfo.fromMap(response.result);
+        _updateWebPreviewUri(session, info);
+        if (info.scaffoldConnected &&
             await _isScaffoldReady(session, scaffoldConnected: true)) {
           return;
         }
         final remaining = scaffoldConnectTimeout - stopwatch.elapsed;
-        if (remaining <= Duration.zero) {
+        if (remaining <= .zero) {
           throw _ScaffoldConnectTimeoutException(
             'Timed out after $scaffoldConnectTimeout waiting for widget '
             'preview scaffold (${session.scaffoldService}) to connect.',
@@ -240,6 +286,8 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Probes DTD instances already connected via [DartToolingDaemonSupport] for
+  /// a widget preview service matching [normalizedRoot].
   Future<({_ResolvedPreviewSession? session, String? legacyServiceName})>
   _probeConnectedDtds(String normalizedRoot) async {
     String? connectedLegacyService;
@@ -258,6 +306,9 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     return (session: null, legacyServiceName: connectedLegacyService);
   }
 
+  /// Resolves an active widget preview session for [normalizedRoot] by checking
+  /// connected DTDs, cached headless sessions, discovered external DTDs, and
+  /// finally spawning a warm headless session.
   Future<_ResolvedPreviewSession> _resolvePreviewSession(
     String normalizedRoot, {
     required int activeRootCount,
@@ -305,6 +356,8 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     return _startOrJoinHeadlessSession(normalizedRoot);
   }
 
+  /// Re-probes external DTD instances for [normalizedRoot] without spawning a
+  /// new headless daemon when an external session becomes unresponsive.
   Future<_ResolvedPreviewSession?> _reprobeExternalPreviewSession(
     String normalizedRoot, {
     required int activeRootCount,
@@ -330,6 +383,8 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     return null;
   }
 
+  /// Connects to each loopback DTD reported by `dart tooling-daemon --list` and
+  /// returns the first preview session matching [normalizedRoot].
   Future<(_ResolvedPreviewSession?, String?)> _scanDiscoveredDtds(
     String normalizedRoot,
   ) async {
@@ -355,7 +410,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
         rethrow;
       } on Object catch (e) {
         log(
-          LoggingLevel.debug,
+          .debug,
           'Failed probing DTD at $uri for widget preview service: $e',
         );
       } finally {
@@ -365,6 +420,9 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     return (null, legacyServiceName);
   }
 
+  /// Throws [_UnsupportedFlutterVersionException.legacyCollision] when an older
+  /// `< 3.50` preview session is active and spawning would collide on
+  /// `.widget_preview/`.
   void _throwIfLegacySessionCollides({
     required int activeRootCount,
     required String? connectedLegacyService,
@@ -388,6 +446,8 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Returns a wrapped [_ResolvedPreviewSession] if a healthy warm headless
+  /// session is cached for [rootKey], evicting it if its DTD socket closed.
   Future<_ResolvedPreviewSession?> _tryResolveCachedHeadlessSession(
     String rootKey,
   ) async {
@@ -398,6 +458,8 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     return null;
   }
 
+  /// Inspects client services on [dtd] for a widget preview daemon serving
+  /// [normalizedRoot] (or its enclosing Pub workspace root).
   Future<({_ResolvedPreviewSession? session, String? legacyServiceName})>
   _probeDtdForPreviewService({
     required DartToolingDaemon dtd,
@@ -408,7 +470,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     try {
       registered = await dtd.getRegisteredServices().timeout(rpcTimeout);
     } on Object catch (e) {
-      log(LoggingLevel.debug, 'getRegisteredServices failed on DTD: $e');
+      log(.debug, 'getRegisteredServices failed on DTD: $e');
       return (session: null, legacyServiceName: null);
     }
 
@@ -423,30 +485,30 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
         legacyServiceName ??= service.name;
         continue;
       }
-      final DTDResponse info;
+      final DTDResponse infoResponse;
       try {
-        info = await dtd
+        infoResponse = await dtd
             .call(service.name, _getServiceInfoMethod)
             .timeout(rpcTimeout);
       } on RpcException catch (e) {
         if (e.code == RpcErrorCodes.kMethodNotFound) {
           legacyServiceName ??= service.name;
         } else {
-          log(
-            LoggingLevel.debug,
-            'getServiceInfo failed for ${service.name}: $e',
-          );
+          log(.debug, 'getServiceInfo failed for ${service.name}: $e');
         }
         continue;
       } on Object catch (e) {
-        log(
-          LoggingLevel.debug,
-          'getServiceInfo failed for ${service.name}: $e',
-        );
+        log(.debug, 'getServiceInfo failed for ${service.name}: $e');
         continue;
       }
 
-      final serviceRoot = info.result[_projectRootKey] as String?;
+      final info = _PreviewServiceInfo.fromMap(infoResponse.result);
+      final _PreviewServiceInfo(
+        previewService: reportedPreviewService,
+        projectRoot: serviceRoot,
+        :scaffoldConnected,
+        scaffoldService: reportedScaffoldService,
+      ) = info;
       if (serviceRoot == null || serviceRoot.isEmpty) {
         legacyServiceName ??= service.name;
         continue;
@@ -458,12 +520,10 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
         continue;
       }
 
-      final previewService =
-          (info.result[_previewServiceKey] as String?) ?? service.name;
+      final previewService = reportedPreviewService ?? service.name;
       final scaffoldService =
-          (info.result[_scaffoldServiceKey] as String?) ??
-          _deriveScaffoldServiceName(previewService);
-      if (info.result[_scaffoldConnectedKey] == true) {
+          reportedScaffoldService ?? _deriveScaffoldServiceName(previewService);
+      if (scaffoldConnected) {
         final scaffoldMethods = _findServiceMethodNames(
           registered,
           scaffoldService,
@@ -484,7 +544,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
           ownsDtdConnection: ownsDtdConnection,
           previewService: previewService,
           scaffoldService: scaffoldService,
-          webPreviewUri: _extractWebPreviewUri(info.result),
+          webPreviewUri: info.parseWebPreviewUri(),
         ),
         legacyServiceName: legacyServiceName,
       );
@@ -492,6 +552,8 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     return (session: null, legacyServiceName: legacyServiceName);
   }
 
+  /// Runs `dart tooling-daemon --list` and returns loopback DTD URIs not
+  /// already owned by [_headlessSessions].
   Future<List<Uri>> _discoverActiveDtdUris() async {
     if (sdk.dartSdkPath == null) return const <Uri>[];
     final ProcessResult result;
@@ -502,12 +564,12 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
         _listFlag,
       ]);
     } on Object catch (e) {
-      log(LoggingLevel.debug, 'dart tooling-daemon --list failed: $e');
+      log(.debug, 'dart tooling-daemon --list failed: $e');
       return const <Uri>[];
     }
     if (result.exitCode != 0) {
       log(
-        LoggingLevel.debug,
+        .debug,
         'dart tooling-daemon --list exited with ${result.exitCode}: '
         '${result.stderr}',
       );
@@ -525,6 +587,7 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
   }
 }
 
+/// Closes [dtd] while ignoring socket teardown errors.
 Future<void> _closeDtdQuietly(DartToolingDaemon dtd) async {
   try {
     if (!dtd.isClosed) await dtd.close();
@@ -533,6 +596,8 @@ Future<void> _closeDtdQuietly(DartToolingDaemon dtd) async {
   }
 }
 
+/// Returns the set of method names registered under [serviceName] in
+/// [registered], or `null` if [serviceName] is not registered.
 Set<String>? _findServiceMethodNames(
   RegisteredServicesResponse registered,
   String serviceName,
@@ -543,9 +608,13 @@ Set<String>? _findServiceMethodNames(
   return null;
 }
 
+/// Whether [error] or [dtd] indicates a closed or broken DTD WebSocket
+/// connection.
 bool _isDtdTransportFailure(Object error, DartToolingDaemon dtd) =>
     dtd.isClosed || error is WebSocketException || error is StateError;
 
+/// Whether [error] indicates that `previewService` or its underlying DTD
+/// connection is gone.
 bool _isPreviewServiceOrTransportFailure(Object error, DartToolingDaemon dtd) =>
     _isDtdTransportFailure(error, dtd) ||
     (error is RpcException &&
@@ -553,6 +622,8 @@ bool _isPreviewServiceOrTransportFailure(Object error, DartToolingDaemon dtd) =>
             error.code == RpcErrorCodes.kMethodNotFound ||
             error.code == RpcErrorCodes.kConnectionFailed));
 
+/// Whether [error] represents a hung or disconnected preview session that
+/// warrants single-retry session eviction and recovery.
 bool _isRecoverableSessionFailure(Object error, DartToolingDaemon dtd) {
   if (_isDtdTransportFailure(error, dtd) || error is TimeoutException) {
     return true;
@@ -575,6 +646,8 @@ bool _isRecoverableSessionFailure(Object error, DartToolingDaemon dtd) {
   return false;
 }
 
+/// Parses unique loopback `ws://` and `wss://` URIs from JSON or human-readable
+/// `dart tooling-daemon --list` output.
 List<Uri> _parseDtdListOutput(String output) {
   final trimmed = output.trim();
   if (trimmed.isEmpty) return const <Uri>[];
@@ -609,16 +682,18 @@ List<Uri> _parseDtdListOutput(String output) {
   return uris;
 }
 
+/// Queries `getServiceInfo` on [session] when `webPreviewUri` has not yet been
+/// populated.
 Future<void> _tryPopulateWebPreviewUri(
   _ResolvedPreviewSession session, {
   required Duration rpcTimeout,
 }) async {
   if (session.webPreviewUri != null || session.dtd.isClosed) return;
   try {
-    final info = await session.dtd
+    final response = await session.dtd
         .call(session.previewService, _getServiceInfoMethod)
         .timeout(rpcTimeout);
-    _updateWebPreviewUri(session, info.result);
+    _updateWebPreviewUri(session, _PreviewServiceInfo.fromMap(response.result));
   } on Object catch (error) {
     if (error is! RpcException &&
         error is! TimeoutException &&
@@ -629,13 +704,8 @@ Future<void> _tryPopulateWebPreviewUri(
   }
 }
 
-String? _extractWebPreviewUri(Map<String, Object?> serviceInfo) =>
-    _sanitizeWebPreviewUri(
-      serviceInfo[_webPreviewUriKey] ??
-          serviceInfo[_urlKey] ??
-          serviceInfo[_appUrlKey],
-    );
-
+/// Returns [raw] if it is a valid `http://` or `https://` URI with an
+/// authority, or `null` otherwise.
 String? _sanitizeWebPreviewUri(Object? raw) {
   if (raw is! String || raw.isEmpty) return null;
   final parsed = Uri.tryParse(raw);
@@ -646,16 +716,19 @@ String? _sanitizeWebPreviewUri(Object? raw) {
       : null;
 }
 
+/// Copies `webPreviewUri` from [serviceInfo] onto [session] when available.
 void _updateWebPreviewUri(
   _ResolvedPreviewSession session,
-  Map<String, Object?> serviceInfo,
+  _PreviewServiceInfo serviceInfo,
 ) {
-  if (_extractWebPreviewUri(serviceInfo) case final uri?) {
+  if (serviceInfo.parseWebPreviewUri() case final uri?) {
     session.webPreviewUri = uri;
     session.headlessSession?.webPreviewUri = uri;
   }
 }
 
+/// Whether [uri] uses `ws://` or `wss://` on `localhost` or a loopback IP
+/// address.
 bool _isAllowedDtdUri(Uri uri) {
   if ((uri.scheme != _wsScheme && uri.scheme != _wssScheme) ||
       uri.host.isEmpty) {
@@ -665,10 +738,14 @@ bool _isAllowedDtdUri(Uri uri) {
       (InternetAddress.tryParse(uri.host)?.isLoopback ?? false);
 }
 
+/// Whether [name] matches a standard or suffixed `widget-preview` DTD service
+/// identifier.
 bool _isWidgetPreviewServiceName(String name) =>
     name == _widgetPreviewServicePrefix ||
     name.startsWith('$_widgetPreviewServicePrefix-');
 
+/// Replaces any `widget-preview-` suffix prefix on [previewService] with
+/// [targetPrefix].
 String _derivePrefixedName(String previewService, String targetPrefix) {
   const prefixWithDash = '$_widgetPreviewServicePrefix-';
   return previewService.startsWith(prefixWithDash)
@@ -676,12 +753,18 @@ String _derivePrefixedName(String previewService, String targetPrefix) {
       : targetPrefix;
 }
 
+/// Derives the default `PreviewScaffold` DTD service name corresponding to
+/// [previewService].
 String _deriveScaffoldServiceName(String previewService) =>
     _derivePrefixedName(previewService, _previewScaffoldServicePrefix);
 
+/// Derives the default `WidgetPreviewScaffold` DTD stream name corresponding to
+/// [previewService].
 String _deriveScaffoldStreamName(String previewService) =>
     _derivePrefixedName(previewService, _widgetPreviewScaffoldStreamPrefix);
 
+/// Active DTD widget preview connection bound to either an external IDE/CLI
+/// session or an owned [_HeadlessPreviewSession].
 final class _ResolvedPreviewSession {
   _ResolvedPreviewSession({
     required this.dtd,
@@ -693,18 +776,38 @@ final class _ResolvedPreviewSession {
     this.webPreviewUri,
   });
 
+  /// Active DTD client connection used for preview RPC calls.
   final DartToolingDaemon dtd;
+
+  /// Whether this tool invocation freshly started [headlessSession].
   bool coldStart = false;
+
+  /// Canonical root cache key when backed by [headlessSession].
   final String? headlessRootKey;
+
+  /// Owned warm headless process state, or `null` for external sessions.
   final _HeadlessPreviewSession? headlessSession;
+
+  /// Whether [dtd] was opened transiently for this single tool call and must be
+  /// closed when the call finishes.
   final bool ownsDtdConnection;
+
+  /// DTD service name for the `flutter widget-preview` daemon.
   final String previewService;
+
+  /// DTD service name for the web preview scaffold client.
   final String scaffoldService;
+
+  /// HTTP URL of the embedded web preview server, if known.
   String? webPreviewUri;
 
+  /// Whether this server spawned and owns the underlying widget preview
+  /// process.
   bool get ownsProcess => headlessSession != null;
 }
 
+/// Thrown when the configured Flutter SDK or active preview daemon lacks
+/// Flutter 3.50+ headless widget preview DTD support.
 final class _UnsupportedFlutterVersionException implements Exception {
   _UnsupportedFlutterVersionException(String detail)
     : evictOwnedSession = true,
@@ -713,6 +816,8 @@ final class _UnsupportedFlutterVersionException implements Exception {
           'require $_minimumFlutterVersion or newer ($detail). Upgrade your '
           'Flutter SDK to $_minimumFlutterVersion or newer.';
 
+  /// Reports an active pre-3.50 `widget-preview` daemon whose `.widget_preview`
+  /// directory would collide with spawning a new headless session.
   _UnsupportedFlutterVersionException.legacyCollision({
     required String normalizedRoot,
     required String serviceName,
@@ -726,29 +831,43 @@ final class _UnsupportedFlutterVersionException implements Exception {
            'widget-preview session first, or upgrade to '
            '$_minimumFlutterVersion.';
 
+  /// Whether an owned headless session should be evicted when this error
+  /// occurs.
   final bool evictOwnedSession;
+
+  /// Actionable version requirement message returned to the MCP client.
   final String message;
 
   @override
   String toString() => message;
 }
 
+/// Thrown when the web preview scaffold fails to connect and register
+/// `capturePreview` within [WidgetPreviewSupport.scaffoldConnectTimeout].
 final class _ScaffoldConnectTimeoutException implements Exception {
   const _ScaffoldConnectTimeoutException(this.message);
 
+  /// Timeout diagnostic message.
   final String message;
 
   @override
   String toString() => message;
 }
 
+/// Wraps an [RpcException] indicating that a DTD preview or scaffold service
+/// unregistered or disappeared mid-call.
 final class _ServiceDisappearedException implements Exception {
   const _ServiceDisappearedException(
     this.cause, {
     this.isTransientScaffold = false,
   });
 
+  /// Underlying JSON-RPC error reported by DTD.
   final RpcException cause;
+
+  /// Whether `previewService` remained alive when `scaffoldService`
+  /// disappeared, indicating a transient scaffold reload rather than a dead
+  /// daemon.
   final bool isTransientScaffold;
 
   @override

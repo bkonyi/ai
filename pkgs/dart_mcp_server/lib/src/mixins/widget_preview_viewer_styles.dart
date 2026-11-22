@@ -2,11 +2,24 @@
 // for details. All rights reserved. Use of this source code is governed by a
 // BSD-style license that can be found in the LICENSE file.
 
+/// Default minimum column width in pixels for the gallery grid at 100% zoom.
 const galleryBaseColMinPx = 210;
+
+/// Lower bound in pixels on gallery grid column width when zoomed out.
 const galleryMinColMinPx = 96;
+
+/// Default minimum thumbnail height in pixels for gallery cards at 100% zoom.
 const galleryBaseThumbMinHeightPx = 84;
+
+/// Lower bound in pixels on gallery card minimum thumbnail height when zoomed
+/// out.
 const galleryMinThumbMinHeightPx = 36;
+
+/// Default maximum thumbnail height in pixels for gallery cards at 100% zoom.
 const galleryBaseThumbMaxHeightPx = 185;
+
+/// Lower bound in pixels on gallery card maximum thumbnail height when zoomed
+/// out.
 const galleryMinThumbMaxHeightPx = 48;
 
 /// Document `<head>` and adaptive CSS styles for `ui://widget-preview/viewer.html`.

@@ -241,7 +241,17 @@ final class CallToolMetrics extends CustomMetrics {
   };
 }
 
-enum ResourceKind { runtimeErrors, widgetPreviewViewer, widgetPreviewSelection }
+/// Kinds of MCP resources whose reads are tracked in analytics.
+enum ResourceKind {
+  /// Active runtime errors resource.
+  runtimeErrors,
+
+  /// Interactive MCP App viewer HTML for Flutter widget previews.
+  widgetPreviewViewer,
+
+  /// Latest interactive widget preview selection coordinates and PNG crops.
+  widgetPreviewSelection,
+}
 
 /// Extension which tracks failure reasons for [CallToolResult] objects in an
 /// [Expando].
@@ -304,10 +314,19 @@ final class WidgetPreviewMetrics extends CustomMetrics {
     this.syncMs,
   });
 
+  /// Elapsed duration in milliseconds spent capturing preview snapshots.
   final int? captureMs;
+
+  /// Whether this tool call spawned a fresh headless widget preview session.
   final bool? coldStart;
+
+  /// Number of previews that reported compile, build, layout, or RPC errors.
   final int? errorCount;
+
+  /// Total number of previews returned or rendered by the tool call.
   final int? previewCount;
+
+  /// Elapsed duration in milliseconds spent syncing and compiling edits.
   final int? syncMs;
 
   @override

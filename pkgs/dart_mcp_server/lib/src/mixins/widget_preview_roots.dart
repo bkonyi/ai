@@ -10,6 +10,8 @@ const _pubspecYamlFileName = 'pubspec.yaml';
 const _resolutionKey = 'resolution';
 const _workspaceKey = 'workspace';
 
+/// Result of validating and resolving a tool request's `root` argument against
+/// registered MCP workspace roots and enclosing Pub workspaces.
 typedef _ValidatedRoot = ({
   int activeRootCount,
   CallToolResult? errorResult,
@@ -18,13 +20,15 @@ typedef _ValidatedRoot = ({
   String rootUri,
 });
 
+/// Builds an error [CallToolResult] for root validation failures.
 CallToolResult _rootError(
   String text, [
-  CallToolFailureReason reason = CallToolFailureReason.invalidRootPath,
+  CallToolFailureReason reason = .invalidRootPath,
 ]) =>
     CallToolResult(content: [TextContent(text: text)], isError: true)
       ..failureReason = reason;
 
+/// Wraps an existing [errorResult] into a failed [_ValidatedRoot] record.
 _ValidatedRoot _invalidRootResult(CallToolResult errorResult) => (
   activeRootCount: 0,
   errorResult: errorResult,
@@ -33,12 +37,18 @@ _ValidatedRoot _invalidRootResult(CallToolResult errorResult) => (
   rootUri: '',
 );
 
+/// Builds a failed [_ValidatedRoot] record with [text] and [reason].
 _ValidatedRoot _invalidRoot(
   String text, [
-  CallToolFailureReason reason = CallToolFailureReason.invalidRootPath,
+  CallToolFailureReason reason = .invalidRootPath,
 ]) => _invalidRootResult(_rootError(text, reason));
 
+/// Workspace root validation, symlink normalization, and Pub workspace
+/// resolution for [WidgetPreviewSupport].
 extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
+  /// Validates `arguments['root']` against registered MCP roots, resolves
+  /// symlinks, and promotes Pub workspace members to an approved workspace
+  /// root.
   Future<_ValidatedRoot> _validateAndNormalizeRoot(
     Map<String, Object?>? arguments,
   ) async {
@@ -46,7 +56,7 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     if (rawRoot != null && rawRoot is! String) {
       return _invalidRoot(
         'Invalid root configuration: `root` must be a string URI.',
-        CallToolFailureReason.argumentError,
+        .argumentError,
       );
     }
     if (rawRoot is String && rawRoot.contains('\x00')) {
@@ -59,7 +69,7 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     } on Object catch (e) {
       return _invalidRoot(
         'Failed to retrieve project roots: $e',
-        CallToolFailureReason.unhandledError,
+        .unhandledError,
       );
     }
 
@@ -146,6 +156,8 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Checks that [targetUri] and symlink-resolved [targetPath] reside within at
+  /// least one of [knownRoots].
   Future<bool> _isPathWithinKnownRoots({
     required bool isWindowsStyle,
     required List<Root> knownRoots,
@@ -176,6 +188,8 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     return false;
   }
 
+  /// Parses `pubspec.yaml` in [dirPath], returning `null` if missing or
+  /// malformed.
   YamlMap? _tryReadPubspecYaml(String dirPath) {
     try {
       final file = fileSystem
@@ -191,6 +205,8 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Walks ancestor directories when [normalizedDirPath] declares
+  /// `resolution: workspace` to locate the enclosing Pub workspace root.
   String _resolvePubWorkspaceRoot(String normalizedDirPath) {
     final memberYaml = _tryReadPubspecYaml(normalizedDirPath);
     if (memberYaml == null || memberYaml[_resolutionKey] != _workspaceKey) {
@@ -222,6 +238,7 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     }
   }
 
+  /// Normalizes [path] and resolves directory symlinks when [path] exists.
   String _normalizeProjectRoot(String path) {
     final normalized = fileSystem.path.normalize(path);
     try {
@@ -235,9 +252,12 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     return normalized;
   }
 
+  /// Produces a case-canonicalized map key for [normalizedRoot].
   String _rootCacheKey(String normalizedRoot) =>
       fileSystem.path.canonicalize(normalizedRoot);
 
+  /// Normalizes an optional relative path, absolute path, or `file:` URI
+  /// filter against [normalizedRoot], leaving `package:` URIs untouched.
   String? _normalizeOptionalFileUri(
     String? fileUri, {
     required String normalizedRoot,
@@ -266,6 +286,9 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
         .toString();
   }
 
+  /// Resolves symlinks on the deepest existing ancestor of [path] so
+  /// non-existent file filters still normalize consistently under symlinked
+  /// roots.
   String _resolveFilesystemFilePath(String path) {
     final normalized = fileSystem.path.normalize(path);
     final remainingSegments = <String>[];
@@ -273,8 +296,8 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
     while (true) {
       try {
         final type = fileSystem.typeSync(current, followLinks: true);
-        if (type != FileSystemEntityType.notFound) {
-          final resolvedCurrent = type == FileSystemEntityType.directory
+        if (type != .notFound) {
+          final resolvedCurrent = type == .directory
               ? fileSystem.directory(current).resolveSymbolicLinksSync()
               : fileSystem.file(current).resolveSymbolicLinksSync();
           return fileSystem.path.normalize(
@@ -295,6 +318,8 @@ extension _WidgetPreviewRootMethods on WidgetPreviewSupport {
   }
 }
 
+/// Converts a local `file:` [uri] without query or fragment into a filesystem
+/// path, returning `null` if invalid or non-local.
 String? _tryConvertFileUriToPath(Uri uri, {required bool isWindowsStyle}) {
   if (uri.scheme != _fileScheme ||
       uri.hasQuery ||
@@ -307,6 +332,8 @@ String? _tryConvertFileUriToPath(Uri uri, {required bool isWindowsStyle}) {
   return uri.toFilePath(windows: isWindowsStyle);
 }
 
+/// Matches a Pub `workspace:` glob [entry] (supporting `*` and `**`) against
+/// [posixRelativePath].
 bool _matchesWorkspaceEntry(
   String entry,
   String posixRelativePath, {

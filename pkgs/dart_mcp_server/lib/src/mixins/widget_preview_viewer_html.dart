@@ -5,6 +5,7 @@
 import 'dart:convert';
 
 import 'widget_preview_viewer_script.dart';
+import 'widget_preview_viewer_selection_script.dart';
 import 'widget_preview_viewer_styles.dart';
 
 /// Builds the self-contained SEP-1865 MCP App HTML document for
@@ -23,25 +24,9 @@ String buildWidgetPreviewViewerHtml({
       _widgetPreviewViewerBodyPrefix +
       encodedConfig +
       _widgetPreviewViewerBodyAndCoreScript +
-      _widgetPreviewViewerSelectionStubScript +
+      widgetPreviewViewerSelectionScript +
       widgetPreviewViewerScriptTail;
 }
-
-const _widgetPreviewViewerSelectionStubScript = r'''
-  let suppressNextStageClick = false, suppressNextGalleryCardClick = false;
-  function syncSelectionActionButtons() {}
-  function renderSelectionOverlaysForTarget() {}
-  function renderAllSelectionOverlays() {}
-  function renderSelectionBar() {}
-  function refreshSelectionUI() {}
-  function syncSelectModeUI() {}
-  function setSelectMode() {}
-  function bindGalleryCardSelection() {}
-  function cancelActiveDrag() {}
-  function clearSelections() {}
-  async function saveSelectionsBestEffort() { return false; }
-  function buildSelectionContextBlocks() { return []; }
-''';
 
 /// Static DOM markup and `<script>` opening prefix preceding `LIVE_PANE_RPC`.
 const _widgetPreviewViewerBodyPrefix = r'''

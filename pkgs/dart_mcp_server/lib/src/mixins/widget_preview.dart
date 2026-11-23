@@ -35,6 +35,7 @@ part 'widget_preview_formatting.dart';
 part 'widget_preview_headless.dart';
 part 'widget_preview_render.dart';
 part 'widget_preview_roots.dart';
+part 'widget_preview_selection.dart';
 part 'widget_preview_session.dart';
 
 /// Signature for connecting to a Dart Tooling Daemon WebSocket [uri].
@@ -173,6 +174,9 @@ base mixin WidgetPreviewSupport
   /// In-flight headless startup futures keyed by canonicalized project root.
   final _pendingHeadlessSessions = <String, Future<_HeadlessPreviewSession>>{};
 
+  /// Latest saved selection snapshots keyed by canonicalized project root.
+  final _selectionSnapshotsByRootKey = <String, _StoredSelectionSnapshot>{};
+
   /// Active startup attempts keyed by canonicalized project root for
   /// cancellation before a session finishes initializing.
   final _startingAttempts = <String, _StartingHeadlessAttempt>{};
@@ -180,6 +184,12 @@ base mixin WidgetPreviewSupport
   /// Previous single-preview PNG `(length, hashCode)` signatures keyed by
   /// root, preview ID, and display overrides to detect unchanged renders.
   final _previousImageSignatures = <String, (int length, int hash)>{};
+
+  /// Canonicalized root key of the most recently saved scoped selection.
+  String? _lastSelectionRootKey;
+
+  /// Latest saved selection snapshot when no single project root was resolved.
+  _StoredSelectionSnapshot? _unscopedSelectionSnapshot;
 
   bool _isShuttingDown = false;
 
@@ -239,14 +249,23 @@ base mixin WidgetPreviewSupport
   FutureOr<InitializeResult> initialize(InitializeRequest request) {
     registerTool(listWidgetPreviewsTool, _listWidgetPreviews);
     registerTool(renderWidgetPreviewTool, _renderWidgetPreview);
+    registerTool(saveWidgetPreviewSelectionTool, _saveWidgetPreviewSelection);
     registerTool(stopWidgetPreviewTool, _stopWidgetPreview);
     addResource(widgetPreviewViewerResource, _readWidgetPreviewViewerResource);
+    addResource(
+      widgetPreviewSelectionResource,
+      _readWidgetPreviewSelectionResource,
+    );
     return super.initialize(request);
   }
 
   /// Resource URI for the interactive MCP App widget preview viewer.
   @visibleForTesting
   static const widgetPreviewViewerUri = 'ui://widget-preview/viewer.html';
+
+  /// Resource URI for the latest widget preview region selections and crops.
+  @visibleForTesting
+  static const widgetPreviewSelectionUri = 'widget-preview://selection/latest';
 
   /// MCP App UI resource registered for [renderWidgetPreviewTool].
   @visibleForTesting
@@ -262,11 +281,23 @@ base mixin WidgetPreviewSupport
     }),
   );
 
+  /// MCP resource exposing JSON selection coordinates and cropped PNG blobs.
+  @visibleForTesting
+  static final widgetPreviewSelectionResource = Resource(
+    uri: widgetPreviewSelectionUri,
+    name: 'Widget Preview Selection Crops',
+    description:
+        'Cropped PNG images and logical coordinates for the latest selected '
+        'widget preview regions and points.',
+    mimeType: _jsonMimeType,
+  );
+
   /// All MCP tools exposed by [WidgetPreviewSupport].
   @visibleForTesting
   static final allTools = <Tool>[
     listWidgetPreviewsTool,
     renderWidgetPreviewTool,
+    saveWidgetPreviewSelectionTool,
     stopWidgetPreviewTool,
   ];
 
@@ -380,6 +411,82 @@ base mixin WidgetPreviewSupport
         ),
       },
       required: [ParameterNames.root],
+      additionalProperties: false,
+    ),
+  )..categories = [.flutter];
+
+  /// MCP App-scoped tool for persisting interactive widget preview selections
+  /// and cropped region images.
+  @visibleForTesting
+  static final saveWidgetPreviewSelectionTool = Tool(
+    name: ToolNames.saveWidgetPreviewSelection.name,
+    description:
+        'Saves selected widget preview regions, points, and cropped PNG '
+        'images from the interactive widget preview viewer.',
+    annotations: ToolAnnotations(
+      title: 'Save widget preview selection',
+      idempotentHint: true,
+    ),
+    meta: Meta.fromMap(const {
+      _uiMetaKey: {
+        _visibilityKey: [_appVisibility],
+      },
+    }),
+    inputSchema: Schema.object(
+      properties: {
+        ParameterNames.projectRoot: Schema.string(
+          description:
+              'Optional Flutter project root URI or path associated with the '
+              'selected widget previews.',
+        ),
+        ParameterNames.selections: Schema.list(
+          description:
+              'Selected widget preview regions and points ordered 1..N.',
+          items: Schema.object(
+            properties: {
+              _kindKey: Schema.string(
+                description: 'Selection kind ("region" or "point").',
+                enumValues: [_regionKind, _pointKind],
+              ),
+              ParameterNames.previewId: Schema.string(
+                description: 'Canonical preview identifier.',
+              ),
+              _previewNameKey: Schema.string(
+                description: 'Display name of the preview.',
+              ),
+              _xKey: Schema.num(description: 'Logical X coordinate.'),
+              _yKey: Schema.num(description: 'Logical Y coordinate.'),
+              ParameterNames.width: Schema.num(
+                description: 'Logical selection width (0 for points).',
+              ),
+              ParameterNames.height: Schema.num(
+                description: 'Logical selection height (0 for points).',
+              ),
+              _previewWidthKey: Schema.num(
+                description: 'Logical preview width.',
+              ),
+              _previewHeightKey: Schema.num(
+                description: 'Logical preview height.',
+              ),
+              ParameterNames.brightness: Schema.string(
+                description: 'Preview brightness ("light", "dark", "default").',
+              ),
+              _textScaleFragmentKey: Schema.num(
+                description: 'Text scale factor.',
+              ),
+              _zoomKey: Schema.num(description: 'Viewer zoom level.'),
+              _croppedImageBase64Key: Schema.string(
+                description: 'Optional base64-encoded PNG crop for regions.',
+              ),
+              _widgetsKey: Schema.list(
+                description: 'Optional matched widget metadata entries.',
+                items: Schema.object(),
+              ),
+            },
+          ),
+        ),
+      },
+      required: [ParameterNames.selections],
       additionalProperties: false,
     ),
   )..categories = [.flutter];
@@ -658,6 +765,10 @@ base mixin WidgetPreviewSupport
 
     final rootKey = _rootCacheKey(normalizedRoot);
     _previousImageSignatures.removeWhere((k, _) => k.startsWith('$rootKey|'));
+    _selectionSnapshotsByRootKey.remove(rootKey);
+    if (_lastSelectionRootKey == rootKey) {
+      _lastSelectionRootKey = null;
+    }
     final session = _headlessSessions.remove(rootKey);
     if (session != null) {
       final reportedPid = session.toolPid ?? session.process.pid;
@@ -717,6 +828,9 @@ base mixin WidgetPreviewSupport
   Future<void> shutdown() async {
     _isShuttingDown = true;
     _previousImageSignatures.clear();
+    _selectionSnapshotsByRootKey.clear();
+    _unscopedSelectionSnapshot = null;
+    _lastSelectionRootKey = null;
     final attempts = _startingAttempts.values.toList();
     _startingAttempts.clear();
     _pendingHeadlessSessions.clear();

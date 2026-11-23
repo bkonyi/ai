@@ -1,5 +1,8 @@
 ## 1.2.3-wip
 
+- Add `list_widget_previews`, `render_widget_preview`, and
+  `stop_widget_preview` tools for discovering, rendering, and managing Flutter
+  widget previews over the Dart Tooling Daemon (DTD).
 - Tighten argument and path validation in `rip_grep_packages` and
   `read_package_uris`.
 - Report `dart-mcp-server` as the analytics tool, recorded as the `leaf_tool`

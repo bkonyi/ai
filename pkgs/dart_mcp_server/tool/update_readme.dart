@@ -18,6 +18,7 @@ import 'package:dart_mcp_server/src/mixins/package_uri_reader.dart';
 import 'package:dart_mcp_server/src/mixins/pub.dart';
 import 'package:dart_mcp_server/src/mixins/pub_dev_search.dart';
 import 'package:dart_mcp_server/src/mixins/roots_fallback_support.dart';
+import 'package:dart_mcp_server/src/mixins/widget_preview.dart';
 import 'package:dart_mcp_server/src/utils/names.dart';
 
 void main(List<String> args) async {
@@ -73,6 +74,7 @@ List<Tool> _registeredTools() {
     ...PackageUriSupport.allTools,
     ...PubSupport.allTools,
     ...PubDevSupport.allTools,
+    ...WidgetPreviewSupport.allTools,
   ];
 
   // Ensure that we don't miss any tools when updating the README.

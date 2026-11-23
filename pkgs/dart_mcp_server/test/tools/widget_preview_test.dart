@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:dart_mcp/client.dart';
@@ -31,6 +32,7 @@ const _defaultWebPreviewUri = 'http://localhost:54321';
 const _samplePngBase64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWj'
     'R9awAAAABJRU5ErkJggg==';
+const _pngSignature = <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 const _livePaneRpcConfig = <String, Object?>{
   'uri': 'pane://preview-host/live',
   'method': 'custom.host/open-pane',
@@ -167,6 +169,27 @@ void main() {
         arguments: {ParameterNames.root: root ?? projectRoot.uri},
       ),
     );
+
+    Future<CallToolResult> callSaveSelection(Map<String, Object?> arguments) =>
+        client.callTool(
+          CallToolRequest(
+            name: ToolNames.saveWidgetPreviewSelection.name,
+            arguments: arguments,
+          ),
+        );
+
+    Future<(ReadResourceResult, Map<String, Object?>)>
+    readSelectionSnapshot() async {
+      final read = await client.readResource(
+        ReadResourceRequest(
+          uri: WidgetPreviewSupport.widgetPreviewSelectionUri,
+        ),
+      );
+      final json =
+          jsonDecode((read.contents.first as TextResourceContents).text)
+              as Map<String, Object?>;
+      return (read, json);
+    }
 
     Map<String, Object?> previewItem(
       String id, {
@@ -1712,6 +1735,8 @@ Found 2 Dart Tooling Daemon instance(s):
         'LIVE_PANE_RPC',
         'list_widget_previews',
         'render_widget_preview',
+        'save_widget_preview_selection',
+        'widget-preview://selection/latest',
         '--color-background-primary',
         '--color-text-primary',
         '--font-sans',
@@ -2532,6 +2557,140 @@ Found 2 Dart Tooling Daemon instance(s):
       },
     );
 
+    test(
+      'viewer.html executes zoom state transitions, URL forwarding, '
+      'pin coordinate invariance, and gesture guards in headless Chrome',
+      () async {
+        final res = await _runViewerChromeTest(
+          client,
+          iframeWidth: 600,
+          livePreviewPaneRpc: _livePaneRpcConfig,
+          serverTools: false,
+          '''
+  const initialDisabled = [q('#zoom-out-btn').disabled, q('#zoom-reset-btn').disabled, q('#zoom-in-btn').disabled];
+  const preKeyEv = new cw.KeyboardEvent('keydown', {key: '=', ctrlKey: true, bubbles: true, cancelable: true});
+  cw.dispatchEvent(preKeyEv);
+  const preWheelEv = new cw.WheelEvent('wheel', {deltaY: -100, ctrlKey: true, bubbles: true, cancelable: true});
+  q('#stage').dispatchEvent(preWheelEv);
+  const notSwallowedWhenEmpty = !preKeyEv.defaultPrevented && !preWheelEv.defaultPrevented;
+
+  postResult({
+    root: 'file:///project', previewId: 'package:app/a.dart::mobileCard', name: 'Mobile Card',
+    renderedWidth: 400, renderedHeight: 600, pixelRatio: 2, brightness: 'dark',
+    imageBase64: '$_samplePngBase64', hasErrors: false, diagnostics: [],
+    webPreviewUri: '$_defaultWebPreviewUri',
+    livePreviewUrl: '$_defaultWebPreviewUri/live#embed=1&previewId=package%3Aapp%2Fa.dart%3A%3AmobileCard&brightness=dark&dtdProxy=keepMe',
+  });
+  await waitForDom(() => !q('#image-wrap').hidden && q('#preview-img').complete, 'single-img');
+
+  const fitReadout = q('#zoom-reset-btn').textContent, urlsAtFit = await captureLiveUrls();
+  q('#zoom-reset-btn').click();
+  const readout100 = q('#zoom-reset-btn').textContent, active100 = q('#zoom-reset-btn').classList.contains('active'), urlsAt100 = await captureLiveUrls();
+  q('#zoom-in-btn').click();
+  const readout125 = q('#zoom-reset-btn').textContent, urlsAt125 = await captureLiveUrls();
+
+  for (let i = 0; i < 7; i++) q('#zoom-in-btn').click();
+  const readout300 = q('#zoom-reset-btn').textContent;
+  const wrap = q('#image-wrap'), stage = q('#stage'), img = q('#preview-img');
+  const topLeftSafe = wrap.offsetTop >= 0 && wrap.offsetLeft >= 0 && stage.scrollHeight > stage.clientHeight && stage.scrollWidth > stage.clientWidth;
+
+  const r300 = img.getBoundingClientRect();
+  img.dispatchEvent(new cw.MouseEvent('click', {bubbles: true, clientX: r300.left + r300.width * 0.5, clientY: r300.top + r300.height * 0.5}));
+  const pinAt300 = qa('#pin-chips .pin-chip > span').map((el) => el.textContent);
+
+  for (let i = 0; i < 10; i++) q('#zoom-out-btn').click();
+  const readout50 = q('#zoom-reset-btn').textContent;
+  const markerLeftAt50 = q('.selection-point').style.left, markerTopAt50 = q('.selection-point').style.top;
+  const r50 = img.getBoundingClientRect();
+  img.dispatchEvent(new cw.MouseEvent('click', {bubbles: true, clientX: r50.left + r50.width * 0.5, clientY: r50.top + r50.height * 0.5}));
+  const pinAt50 = qa('#pin-chips .pin-chip > span').map((el) => el.textContent);
+
+  stage.dispatchEvent(new cw.WheelEvent('wheel', {deltaY: -12, ctrlKey: true, bubbles: true, cancelable: true}));
+  const afterSmallPinch = q('#zoom-reset-btn').textContent;
+  stage.dispatchEvent(new cw.WheelEvent('wheel', {deltaY: 5, ctrlKey: true, bubbles: true, cancelable: true}));
+  for (let i = 0; i < 3; i++) stage.dispatchEvent(new cw.WheelEvent('wheel', {deltaY: -15, ctrlKey: true, bubbles: true, cancelable: true}));
+  const afterAccumPinch = q('#zoom-reset-btn').textContent;
+
+  for (let i = 0; i < 20; i++) q('#zoom-in-btn').click();
+  const maxState = [q('#zoom-reset-btn').textContent, q('#zoom-in-btn').disabled];
+  for (let i = 0; i < 20; i++) q('#zoom-out-btn').click();
+  const minState = [q('#zoom-reset-btn').textContent, q('#zoom-out-btn').disabled];
+
+  postResult({
+    root: 'file:///project', previewId: '*', isGallery: true, totalCount: 2, errorCount: 0,
+    previews: [
+      {id: 'package:app/a.dart::p1', previewId: 'package:app/a.dart::p1', name: 'P1', group: 'Core', renderedWidth: 320, renderedHeight: 180, imageBase64: '$_samplePngBase64', hasErrors: false},
+      {id: 'package:app/a.dart::p2', previewId: 'package:app/a.dart::p2', name: 'P2', group: 'Core', renderedWidth: 200, renderedHeight: 120, imageBase64: '$_samplePngBase64', hasErrors: false},
+    ],
+    webPreviewUri: '$_defaultWebPreviewUri',
+  });
+  await waitForDom(() => qa('.gallery-card').length === 2, 'gallery-cards');
+  const cardBefore = q('.gallery-card');
+  cw.dispatchEvent(new cw.KeyboardEvent('keydown', {key: '0', bubbles: true, cancelable: true}));
+  const gallery100 = [q('#zoom-reset-btn').textContent, q('#zoom-reset-btn').classList.contains('active'), q('#gallery-root').style.getPropertyValue('--wp-gallery-col-min')];
+  const galleryUrlsAt100 = await captureLiveUrls();
+
+  cw.dispatchEvent(new cw.KeyboardEvent('keydown', {key: '=', ctrlKey: true, bubbles: true, cancelable: true}));
+  const gallery125 = [
+    q('#zoom-reset-btn').textContent, q('#zoom-reset-btn').classList.contains('active'),
+    q('#gallery-root').style.getPropertyValue('--wp-gallery-col-min'),
+    q('#gallery-root').style.getPropertyValue('--wp-gallery-thumb-max-h'),
+    q('.gallery-card') === cardBefore,
+  ];
+  q('#width-input').dispatchEvent(new cw.KeyboardEvent('keydown', {key: '0', bubbles: true, cancelable: true}));
+  payload = {
+    ok: true, initialDisabled, notSwallowedWhenEmpty, fitReadout, urlsAtFit,
+    readout100, active100, urlsAt100, readout125, urlsAt125,
+    readout300, topLeftSafe, pinAt300, readout50, markerLeftAt50, markerTopAt50, pinAt50,
+    afterSmallPinch, afterAccumPinch, maxState, minState,
+    gallery100, galleryUrlsAt100, gallery125, afterInputZero: q('#zoom-reset-btn').textContent,
+  };
+''',
+        );
+        if (res == null) return;
+        for (final key in ['urlsAtFit', 'urlsAt100', 'galleryUrlsAt100']) {
+          final urls = (res[key] as Map<Object?, Object?>)
+              .cast<String, Object?>();
+          expect(urls['paneUri'] as String, isNot(contains('zoom=')));
+          expect(urls['liveUrl'] as String, isNot(contains('zoom=')));
+        }
+        expect(
+          (res['urlsAtFit'] as Map<Object?, Object?>)['liveUrl'] as String,
+          contains('dtdProxy=keepMe'),
+        );
+        final urlsAt125 = (res['urlsAt125'] as Map<Object?, Object?>)
+            .cast<String, Object?>();
+        expect(urlsAt125['paneUri'] as String, contains('&zoom=1.25'));
+        expect(
+          urlsAt125['liveUrl'] as String,
+          allOf(contains('&zoom=1.25'), contains('dtdProxy=keepMe')),
+        );
+        expect(res, {
+          ...res,
+          'initialDisabled': [true, true, true],
+          'notSwallowedWhenEmpty': true,
+          'fitReadout': 'Fit',
+          'readout100': '100%',
+          'active100': true,
+          'readout125': '125%',
+          'readout300': '300%',
+          'topLeftSafe': true,
+          'pinAt300': ['#1 (200, 300)'],
+          'readout50': '50%',
+          'markerLeftAt50': '50%',
+          'markerTopAt50': '50%',
+          'pinAt50': ['#1 (200, 300)', '#2 (200, 300)'],
+          'afterSmallPinch': '50%',
+          'afterAccumPinch': '75%',
+          'maxState': ['400%', true],
+          'minState': ['25%', true],
+          'gallery100': ['100%', false, 'min(100%, 210px)'],
+          'gallery125': ['125%', true, 'min(100%, 263px)', '231px', true],
+          'afterInputZero': '125%',
+        });
+      },
+    );
+
     test('normalizes livePreviewUrl with /live for root, subpath, and '
         'idempotent /live webPreviewUri values', () async {
       var currentWebPreviewUri = 'http://localhost:36967';
@@ -2566,6 +2725,517 @@ Found 2 Dart Tooling Daemon instance(s):
           reason: webPreviewUri,
         );
       }
+    });
+
+    test(
+      'save_widget_preview_selection registers app-only visibility and '
+      'exposes JSON + PNG blobs on widget-preview://selection/latest',
+      () async {
+        final saveTool = (await client.listTools(ListToolsRequest())).tools
+            .singleWhere(
+              (t) => t.name == ToolNames.saveWidgetPreviewSelection.name,
+            );
+        expect((saveTool as Map<String, Object?>)['_meta'], {
+          'ui': {
+            'visibility': ['app'],
+          },
+        });
+
+        final selectionResource =
+            (await client.listResources(
+              ListResourcesRequest(),
+            )).resources.singleWhere(
+              (r) => r.uri == WidgetPreviewSupport.widgetPreviewSelectionUri,
+            );
+        expect(selectionResource.uri, 'widget-preview://selection/latest');
+        expect(selectionResource.mimeType, 'application/json');
+
+        final (initialRead, initialJson) = await readSelectionSnapshot();
+        expect(initialRead.contents, hasLength(1));
+        expect(initialJson['count'], 0);
+        expect(initialJson['selections'], isEmpty);
+
+        final firstSave = await callSaveSelection({
+          ParameterNames.projectRoot: projectRoot.uri,
+          ParameterNames.selections: [
+            {
+              'id': 'sel-1',
+              'index': 1,
+              'kind': 'region',
+              'previewId': _cardPreviewId,
+              'previewName': 'Card',
+              'x': 20,
+              'y': 10,
+              'width': 180,
+              'height': 64,
+              'previewWidth': 320,
+              'previewHeight': 240,
+              'brightness': 'dark',
+              'textScale': 1.3,
+              'zoom': 2.0,
+              'croppedImageBase64': _samplePngBase64,
+            },
+            {
+              'id': 'sel-2',
+              'index': 2,
+              'kind': 'point',
+              'previewId': _cardPreviewId,
+              'x': 42,
+              'y': 18,
+            },
+            {
+              'id': 'sel-3',
+              'index': 3,
+              'kind': 'region',
+              'previewId': 'package:my_app/other.dart::otherPreview',
+              'x': 5,
+              'y': 6,
+              'width': 30,
+              'height': 20,
+              'brightness': 'default',
+            },
+          ],
+        });
+        expect(firstSave.isError, isNot(true));
+        expect(firstSave.structuredContent!['count'], 3);
+        expect(firstSave.structuredContent!['cropCount'], 1);
+
+        final (savedRead, decoded) = await readSelectionSnapshot();
+        expect(savedRead.contents, hasLength(2));
+        final textPart = savedRead.contents[0] as TextResourceContents;
+        expect(textPart.uri, 'widget-preview://selection/latest');
+        expect(textPart.mimeType, 'application/json');
+        expect(decoded['count'], 3);
+        expect(decoded['updatedAt'], isA<String>());
+        expect(decoded['projectRoot'], _projectPath);
+
+        final savedSelections = (decoded['selections'] as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(savedSelections, hasLength(3));
+        expect(savedSelections[0].containsKey('croppedImageBase64'), isFalse);
+        expect(savedSelections[0], {
+          ...savedSelections[0],
+          'x': 20,
+          'y': 10,
+          'width': 180,
+          'height': 64,
+          'hasCrop': true,
+          'cropUri': 'widget-preview://selection/latest#crop-1',
+        });
+        expect(savedSelections[1], {
+          ...savedSelections[1],
+          'kind': 'point',
+          'x': 42,
+          'y': 18,
+        });
+        expect(savedSelections[2].containsKey('cropUri'), isFalse);
+
+        final blobPart = savedRead.contents[1] as BlobResourceContents;
+        expect(blobPart.uri, 'widget-preview://selection/latest#crop-1');
+        expect(blobPart.mimeType, 'image/png');
+        expect(blobPart.blob, _samplePngBase64);
+      },
+    );
+
+    test('save_widget_preview_selection isolates multi-project snapshots '
+        'and validates malformed or oversized inputs', () async {
+      final otherRoot = testHarness.rootForPath(_otherProjectPath);
+      testHarness.mcpClient.addRoot(otherRoot);
+
+      String singlePreviewId(Map<String, Object?> snapshot) =>
+          ((snapshot['selections'] as List<Object?>).single
+                  as Map<String, Object?>)['previewId']
+              as String;
+
+      Future<CallToolResult> saveOne(
+        Map<String, Object?> item, {
+        String? root,
+      }) => callSaveSelection({
+        ParameterNames.projectRoot: ?root,
+        ParameterNames.selections: [item],
+      });
+
+      expect(
+        (await saveOne({
+          'kind': 'point',
+          'previewId': 'package:my_app/local.dart::localPin',
+          'x': 4,
+          'y': 8,
+        })).isError,
+        isNot(true),
+      );
+
+      final (_, unscopedJson) = await readSelectionSnapshot();
+      expect(unscopedJson['projectRoot'], isNull);
+      expect(
+        singlePreviewId(unscopedJson),
+        'package:my_app/local.dart::localPin',
+      );
+
+      expect(
+        (await saveOne({
+          'kind': 'region',
+          'previewId': 'package:my_app/scoped.dart::scopedPin',
+          'x': 15,
+          'y': 25,
+          'width': 40,
+          'height': 30,
+          'croppedImageBase64': _samplePngBase64,
+        }, root: projectRoot.uri)).isError,
+        isNot(true),
+      );
+
+      final (scopedRead, scopedJson) = await readSelectionSnapshot();
+      expect(scopedRead.contents, hasLength(2));
+      expect(scopedJson['projectRoot'], _projectPath);
+      expect(
+        singlePreviewId(scopedJson),
+        'package:my_app/scoped.dart::scopedPin',
+      );
+
+      expect(
+        (await saveOne({
+          'kind': 'point',
+          'previewId': 'package:other/b.dart::pinB',
+          'x': 2,
+          'y': 3,
+        }, root: otherRoot.uri)).isError,
+        isNot(true),
+      );
+
+      testHarness.mcpClient.removeRoot(otherRoot);
+      final (projectAReadAfterB, projectAJsonAfterB) =
+          await readSelectionSnapshot();
+      expect(projectAReadAfterB.contents, hasLength(2));
+      expect(projectAJsonAfterB['projectRoot'], _projectPath);
+      expect(
+        singlePreviewId(projectAJsonAfterB),
+        'package:my_app/scoped.dart::scopedPin',
+      );
+      testHarness.mcpClient.addRoot(otherRoot);
+
+      final oversizedPngBase64 = base64Encode(
+        Uint8List((4 * 1024 * 1024) + 16)..setRange(0, 8, _pngSignature),
+      );
+      Map<String, Object?> badRegion(String crop) => {
+        'kind': 'region',
+        'x': 0,
+        'y': 0,
+        'width': 10,
+        'height': 10,
+        'croppedImageBase64': crop,
+      };
+
+      for (final badArgs in <Map<String, Object?>>[
+        {
+          ParameterNames.projectRoot: 'file:///unapproved_outside_root',
+          ParameterNames.selections: const <Map<String, Object?>>[],
+        },
+        {ParameterNames.selections: 'not-a-list'},
+        {
+          ParameterNames.projectRoot: 123,
+          ParameterNames.selections: const <Object?>[],
+        },
+        {
+          ParameterNames.selections: const <Object?>['not-a-map'],
+        },
+        for (final badItem in <Map<String, Object?>>[
+          {'x': '5', 'y': 10},
+          {'x': 5, 'y': 10, 'zoom': '200%'},
+          {'kind': 'polygon', 'x': 5, 'y': 10},
+          {'x': 5, 'y': 10, 'croppedImageBase64': 999},
+          badRegion('not-valid-png-bytes'),
+          {
+            'kind': 'point',
+            'x': 5,
+            'y': 10,
+            'croppedImageBase64': _samplePngBase64,
+          },
+          {'kind': 'point', 'x': 5, 'y': 10, 'brightness': 'neon'},
+          {'kind': 'point', 'x': 5, 'y': 10, 'zoom': 0},
+          badRegion(oversizedPngBase64),
+        ])
+          {
+            ParameterNames.selections: [badItem],
+          },
+      ]) {
+        expect((await callSaveSelection(badArgs)).isError, isTrue);
+      }
+    });
+
+    test('viewer.html executes multi-region selection at 2x zoom, canvas PNG '
+        'cropping, gallery Select mode, and zero-machine-prose ui/message in '
+        'headless Chrome', () async {
+      final res = await _runViewerChromeTest(
+        client,
+        livePreviewPaneRpc: _livePaneRpcConfig,
+        '''
+  const readPngDims = (b64) => {
+    const bin = atob(b64);
+    if (bin.length < 24 || bin.charCodeAt(0) !== 0x89 || bin.substring(1, 4) !== 'PNG') throw new Error('Invalid PNG');
+    return [
+      ((bin.charCodeAt(16) << 24) >>> 0) + (bin.charCodeAt(17) << 16) + (bin.charCodeAt(18) << 8) + bin.charCodeAt(19),
+      ((bin.charCodeAt(20) << 24) >>> 0) + (bin.charCodeAt(21) << 16) + (bin.charCodeAt(22) << 8) + bin.charCodeAt(23),
+    ];
+  };
+  const png400x200 = makePng(400, 200);
+  postResult({
+    root: 'file:///project', previewId: 'package:app/card.dart::heroCard', name: 'Hero Card',
+    renderedWidth: 200, renderedHeight: 100, pixelRatio: 2, brightness: 'dark', textScaleFactor: 1.3,
+    imageBase64: png400x200, hasErrors: true,
+    diagnostics: [{phase: 'paint', kind: 'overflow', summary: 'Right overflowed by 12 pixels'}],
+    webPreviewUri: '$_defaultWebPreviewUri',
+    livePreviewUrl: '$_defaultWebPreviewUri/live#embed=1&previewId=package%3Aapp%2Fcard.dart%3A%3AheroCard&dtdProxy=keepMe',
+  });
+  await waitForDom(() => q('#preview-img').complete && q('#preview-img').naturalWidth === 400, 'single-img');
+
+  q('#zoom-reset-btn').click();
+  for (let i = 0; i < 4; i++) q('#zoom-in-btn').click();
+  const zoomReadout = q('#zoom-reset-btn').textContent;
+
+  const stageCanvas = q('#stage-canvas'), imgRect = q('#preview-img').getBoundingClientRect();
+  const marqueeShown = dragOn(stageCanvas, imgRect.left + imgRect.width * 0.1, imgRect.top + imgRect.height * 0.1, imgRect.left + imgRect.width * 0.5, imgRect.top + imgRect.height * 0.6, {checkMarquee: q('#marquee-box')});
+  dragOn(stageCanvas, imgRect.left + imgRect.width * 0.6, imgRect.top + imgRect.height * 0.2, imgRect.left + imgRect.width * 0.9, imgRect.top + imgRect.height * 0.8);
+  dragOn(stageCanvas, imgRect.left + imgRect.width * 0.25, imgRect.top + imgRect.height * 0.5, imgRect.left + imgRect.width * 0.25 + 1, imgRect.top + imgRect.height * 0.5 + 1);
+
+  const chipsBeforeDelete = qa('#pin-chips .pin-chip > span').map((s) => s.textContent);
+  qa('#selection-layer .selection-remove-btn')[1].click();
+  const chipsAfterDelete = qa('#pin-chips .pin-chip > span').map((s) => s.textContent);
+
+  q('#zoom-reset-btn').click();
+  const firstBox = q('#selection-layer .selection-box');
+  const boxAtFit = [firstBox.style.left, firstBox.style.top, firstBox.style.width, firstBox.style.height];
+
+  const emptyPinBarState = {
+    pinBarHidden: q('#pin-bar').hidden, attachDisabledWhenEmpty: q('#attach-btn').disabled,
+    askDisabledWhenEmpty: q('#ask-btn').disabled, placeholder: q('#pin-note').placeholder,
+  };
+  q('#pin-note').value = '   ';
+  q('#pin-note').dispatchEvent(new cw.Event('input', {bubbles: true}));
+  const askDisabledWhenWhitespace = q('#ask-btn').disabled;
+  const msgCountBeforeEmptyEnter = window.sentMessages.filter((m) => m.method === 'ui/message').length;
+  q('#pin-note').dispatchEvent(new cw.KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+  await yieldMacro();
+  const emptyEnterBlocked = window.sentMessages.filter((m) => m.method === 'ui/message').length === msgCountBeforeEmptyEnter;
+
+  q('#pin-note').value = '';
+  q('#pin-note').dispatchEvent(new cw.Event('input', {bubbles: true}));
+  const beforeAttachIdx = window.sentMessages.length;
+  q('#attach-btn').click();
+  await waitForDom(() => sentAfter(beforeAttachIdx).some((m) => m.method === 'ui/update-model-context') && q('#status-text').textContent.includes('Attached'), 'attach-done');
+  const attachMessages = sentAfter(beforeAttachIdx);
+  const attachSaveCall = attachMessages.find((m) => m.method === 'tools/call' && m.params?.name === 'save_widget_preview_selection');
+  const attachCtxCall = attachMessages.find((m) => m.method === 'ui/update-model-context');
+  const attachStatus = q('#status-text').textContent;
+  const {croppedImageBase64: crop1, ...sel1Meta} = attachSaveCall.params.arguments.selections[0];
+  const s2 = attachSaveCall.params.arguments.selections[1];
+  const crop1Dims = readPngDims(crop1);
+
+  const beforeClearIdx = window.sentMessages.length;
+  q('#pin-clear').click();
+  await waitForDom(() => sentAfter(beforeClearIdx).some((m) => m.method === 'ui/update-model-context'), 'clear-ctx');
+  const clearMessages = sentAfter(beforeClearIdx);
+  const clearSaveArgs = clearMessages.find((m) => m.method === 'tools/call' && m.params?.name === 'save_widget_preview_selection')?.params?.arguments;
+  const clearCtxContent = clearMessages.find((m) => m.method === 'ui/update-model-context')?.params?.content;
+  const pinBarHiddenAfterClear = q('#pin-bar').hidden;
+
+  postResult({
+    root: 'file:///project', previewId: '*', isGallery: true, totalCount: 2, errorCount: 0,
+    previews: [
+      {id: 'package:app/a.dart::cardA', previewId: 'package:app/a.dart::cardA', name: 'Card A', group: 'Cards', renderedWidth: 220, renderedHeight: 110, pixelRatio: 5, imageBase64: makePng(1100, 550), hasErrors: false, diagnostics: []},
+      {id: 'package:app/b.dart::cardB', previewId: 'package:app/b.dart::cardB', name: 'Card B', group: 'Cards', renderedWidth: 200, renderedHeight: 100, pixelRatio: 2, imageBase64: png400x200, hasErrors: false, diagnostics: []},
+    ],
+    webPreviewUri: '$_defaultWebPreviewUri',
+    livePreviewUrl: '$_defaultWebPreviewUri/live#embed=1&previewId=*&dtdProxy=keepMe',
+  });
+  await waitForDom(() => qa('.gallery-thumb-img').length === 2 && qa('.gallery-thumb-img').every((im) => im.complete && im.naturalWidth > 0), 'gallery-imgs');
+
+  q('#select-mode-btn').click();
+  q('#zoom-in-btn').click();
+  const selectModeAriaOn = q('#select-mode-btn').getAttribute('aria-pressed');
+  forcePaneError = true;
+  const beforeLiveIdx = window.sentMessages.length;
+  q('#live-btn').click();
+  await waitForDom(() => sentAfter(beforeLiveIdx).some((m) => m.method === 'ui/open-link'), 'live-open');
+  const liveMsgs = sentAfter(beforeLiveIdx);
+  const livePaneParams = liveMsgs.find((m) => m.method === 'custom.host/open-pane')?.params;
+  const liveOpenUrl = liveMsgs.find((m) => m.method === 'ui/open-link')?.params?.url;
+
+  const thumbWraps = qa('.gallery-thumb-wrap');
+  const cardAImg = thumbWraps[0].querySelector('img').getBoundingClientRect();
+  dragOn(thumbWraps[0], cardAImg.left, cardAImg.top, cardAImg.right, cardAImg.bottom);
+  const stillInGalleryAfterSelectModeDrag = !q('#gallery-root').hidden;
+
+  cw.dispatchEvent(new cw.KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+  const selectModeAriaAfterEsc = q('#select-mode-btn').getAttribute('aria-pressed');
+  const countAfterFirstEsc = qa('#pin-chips .pin-chip').length;
+
+  const cardBImg = thumbWraps[1].querySelector('img').getBoundingClientRect();
+  dragOn(thumbWraps[1], cardBImg.left + cardBImg.width * 0.2, cardBImg.top + cardBImg.height * 0.2, cardBImg.left + cardBImg.width * 0.7, cardBImg.top + cardBImg.height * 0.7, {shiftKey: true});
+  const stillInGalleryAfterShiftDrag = !q('#gallery-root').hidden;
+  const multiCardChips = qa('#pin-chips .pin-chip > span').map((s) => s.textContent);
+
+  q('#pin-note').value = 'Increase card border radius';
+  q('#pin-note').dispatchEvent(new cw.Event('input', {bubbles: true}));
+  const askEnabledWithNote = !q('#ask-btn').disabled;
+
+  const beforeSendIdx = window.sentMessages.length;
+  q('#ask-btn').click();
+  await waitForDom(() => sentAfter(beforeSendIdx).some((m) => m.method === 'ui/message') && q('#pin-bar').hidden, 'send-complete');
+  const sendMessages = sentAfter(beforeSendIdx);
+  const sendMethodOrder = sendMessages.filter((m) => m.method && m.method !== 'ui/notifications/size-changed').map((m) => m.method);
+  const sendSaveCall = sendMessages.find((m) => m.method === 'tools/call' && m.params?.name === 'save_widget_preview_selection');
+  const sendCtxCall = sendMessages.find((m) => m.method === 'ui/update-model-context');
+  const sendMsgCall = sendMessages.find((m) => m.method === 'ui/message');
+  const cappedCropDims = readPngDims(sendSaveCall.params.arguments.selections[0].croppedImageBase64);
+
+  payload = {
+    ok: true, zoomReadout, marqueeShown, chipsBeforeDelete, chipsAfterDelete, boxAtFit,
+    emptyPinBarState, askDisabledWhenWhitespace, emptyEnterBlocked, attachStatus,
+    savedSel1: {...sel1Meta, hasCrop: Boolean(crop1)},
+    savedSel2: {id: s2.id, index: s2.index, kind: s2.kind, x: s2.x, y: s2.y, width: s2.width, height: s2.height},
+    crop1Dims, attachCtxBlocks: attachCtxCall?.params?.content,
+    clearSaveCount: clearSaveArgs?.selections?.length, clearCtxContent, pinBarHiddenAfterClear,
+    selectModeAriaOn, livePaneParams, liveOpenUrl,
+    stillInGalleryAfterSelectModeDrag, selectModeAriaAfterEsc, countAfterFirstEsc,
+    stillInGalleryAfterShiftDrag, multiCardChips, askEnabledWithNote,
+    sendMethodOrder, sendCtxBlocks: sendCtxCall?.params?.content,
+    sendMsgParams: sendMsgCall?.params, cappedCropDims,
+    postSendBarHidden: q('#pin-bar').hidden, postSendNoteValue: q('#pin-note').value,
+  };
+''',
+      );
+      if (res == null) return;
+      expect(res, {
+        ...res,
+        'zoomReadout': '200%',
+        'marqueeShown': true,
+        'chipsBeforeDelete': ['#1 80x50', '#2 60x60', '#3 (50, 50)'],
+        'chipsAfterDelete': ['#1 80x50', '#2 (50, 50)'],
+        'boxAtFit': ['10%', '10%', '40%', '50%'],
+        'emptyPinBarState': {
+          'pinBarHidden': false,
+          'attachDisabledWhenEmpty': false,
+          'askDisabledWhenEmpty': true,
+          'placeholder': 'Describe change for selected regions...',
+        },
+        'askDisabledWhenWhitespace': true,
+        'emptyEnterBlocked': true,
+        'attachStatus': 'Attached #1..#2 to chat',
+        'savedSel1': {
+          'id': 'sel-1',
+          'index': 1,
+          'kind': 'region',
+          'previewId': 'package:app/card.dart::heroCard',
+          'previewName': 'Hero Card',
+          'x': 20,
+          'y': 10,
+          'width': 80,
+          'height': 50,
+          'previewWidth': 200,
+          'previewHeight': 100,
+          'brightness': 'dark',
+          'textScale': 1.3,
+          'zoom': 2,
+          'hasCrop': true,
+        },
+        'savedSel2': {
+          'id': 'sel-2',
+          'index': 2,
+          'kind': 'point',
+          'x': 50,
+          'y': 50,
+          'width': 0,
+          'height': 0,
+        },
+        'crop1Dims': [160, 100],
+        'clearSaveCount': 0,
+        'clearCtxContent': <Object?>[],
+        'pinBarHiddenAfterClear': true,
+        'selectModeAriaOn': 'true',
+        'stillInGalleryAfterSelectModeDrag': true,
+        'selectModeAriaAfterEsc': 'false',
+        'countAfterFirstEsc': 1,
+        'stillInGalleryAfterShiftDrag': true,
+        'askEnabledWithNote': true,
+        'sendMethodOrder': [
+          'tools/call',
+          'ui/update-model-context',
+          'ui/message',
+        ],
+        'sendMsgParams': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'Increase card border radius'},
+          ],
+        },
+        'postSendBarHidden': true,
+        'postSendNoteValue': '',
+      });
+
+      final attachCtxBlocks = (res['attachCtxBlocks'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(attachCtxBlocks, hasLength(2));
+      expect(
+        attachCtxBlocks[0]['text'] as String,
+        allOf(
+          contains('#1 [region] package:app/card.dart::heroCard'),
+          contains('region {x: 20, y: 10, width: 80, height: 50}'),
+          contains('Right overflowed by 12 pixels'),
+          contains('#2 [point] package:app/card.dart::heroCard'),
+        ),
+      );
+      expect(attachCtxBlocks[1], {
+        'type': 'resource_link',
+        'uri': 'widget-preview://selection/latest',
+        'name': 'Widget Preview Selection Crops',
+        'description':
+            'Cropped PNG images and coordinates for selected widget preview '
+            'regions',
+        'mimeType': 'application/json',
+      });
+
+      final livePaneParams = (res['livePaneParams'] as Map<Object?, Object?>)
+          .cast<String, Object?>();
+      expect(livePaneParams['paneType'], 'docked');
+      expect(
+        livePaneParams['uri'] as String,
+        allOf(
+          startsWith('pane://preview-host/live?'),
+          contains('zoom=1.25'),
+          contains('select=1'),
+        ),
+      );
+      expect(
+        res['liveOpenUrl'] as String,
+        allOf(
+          contains('zoom=1.25'),
+          contains('select=1'),
+          contains('dtdProxy=keepMe'),
+        ),
+      );
+      expect((res['multiCardChips'] as List<Object?>).cast<String>(), [
+        startsWith('Card A #1 '),
+        'Card B #2 100x50',
+      ]);
+
+      final sendCtxBlocks = (res['sendCtxBlocks'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(sendCtxBlocks, hasLength(2));
+      expect(
+        sendCtxBlocks[0]['text'] as String,
+        allOf(
+          contains('package:app/a.dart::cardA'),
+          contains('package:app/b.dart::cardB'),
+          contains('region {x: 40, y: 20, width: 100, height: 50}'),
+        ),
+      );
+      expect(sendCtxBlocks[1]['uri'], 'widget-preview://selection/latest');
+
+      final cappedCropDims = (res['cappedCropDims'] as List<Object?>)
+          .cast<int>();
+      expect(cappedCropDims[0], 1024);
+      expect(cappedCropDims[1], lessThanOrEqualTo(1024));
     });
 
     test('viewer.html cancels stale rerender on tool-cancelled, responds to '
@@ -2657,6 +3327,45 @@ Found 2 Dart Tooling Daemon instance(s):
       expect(res['lazyCallsAfterCachedClick'], [
         'package:app/deferred.dart::d1',
       ]);
+    });
+
+    test('viewer.html enforces 32-selection cap, surfaces save failures, and '
+        'uses previewImg width for stepZoom in headless Chrome', () async {
+      final res = await _runViewerChromeTest(client, '''
+  postResult({
+    root: 'file:///project', previewId: 'package:app/a.dart::p1', name: 'P1',
+    renderedWidth: 20, renderedHeight: 20, pixelRatio: 1,
+    imageBase64: makePng(20, 20), hasErrors: false, diagnostics: [],
+  });
+  await waitForDom(() => !q('#image-wrap').hidden && q('#preview-img').complete && q('#preview-img').getBoundingClientRect().width >= 18, 'narrow-img');
+  q('#zoom-out-btn').click();
+  const zoomOutFromNarrow = q('#zoom-reset-btn').textContent;
+
+  const stageCanvas = q('#stage-canvas'), rect = q('#preview-img').getBoundingClientRect();
+  for (let i = 0; i < 33; i++) {
+    stageCanvas.dispatchEvent(new cw.MouseEvent('click', {
+      bubbles: true, cancelable: true,
+      clientX: rect.left + 1 + (i % 18), clientY: rect.top + 1 + Math.floor(i / 18),
+    }));
+  }
+  const chipCountAtCap = qa('#pin-chips .pin-chip').length, capStatus = q('#status-text').textContent;
+
+  failSaveSelection = true;
+  q('#attach-btn').click();
+  await waitForDom(() => q('#status-text').textContent.includes('failed to save selection resource'), 'attach-save-fail-status');
+  payload = {ok: true, zoomOutFromNarrow, chipCountAtCap, capStatus, attachFailStatus: q('#status-text').textContent};
+''');
+      if (res == null) return;
+      expect(res, {
+        'ok': true,
+        'zoomOutFromNarrow': '75%',
+        'chipCountAtCap': 32,
+        'capStatus':
+            'Selection limit (32) reached. Remove or clear selections to add '
+            'more.',
+        'attachFailStatus':
+            'Attached #1..#32 text only (failed to save selection resource).',
+      });
     });
 
     test('resolves Pub Workspace member roots to approved enclosing workspace '
@@ -2814,6 +3523,42 @@ Found 2 Dart Tooling Daemon instance(s):
           expect((await callListPreviews(root: root)).isError, isTrue);
         }
         expect(fallbackWorkingDirs, [unlistedPath, malformedPath]);
+      },
+    );
+
+    test(
+      'save_widget_preview_selection rejects > 32 selections and > 16MB total '
+      'crop bytes',
+      () async {
+        final tooManyResult = await callSaveSelection({
+          ParameterNames.selections: [
+            for (var i = 0; i < 33; i++) {'kind': 'point', 'x': i, 'y': i},
+          ],
+        });
+        expect(tooManyResult.isError, isTrue);
+        expect(textOf(tooManyResult), contains('exceeds maximum of 32'));
+
+        final largePngBase64 = base64Encode(
+          Uint8List(4 * 1024 * 1024)..setRange(0, 8, _pngSignature),
+        );
+        final tooHeavyResult = await callSaveSelection({
+          ParameterNames.selections: [
+            for (var i = 0; i < 5; i++)
+              {
+                'kind': 'region',
+                'x': 0,
+                'y': 0,
+                'width': 10,
+                'height': 10,
+                'croppedImageBase64': largePngBase64,
+              },
+          ],
+        });
+        expect(tooHeavyResult.isError, isTrue);
+        expect(
+          textOf(tooHeavyResult),
+          contains('Total cropped PNG payload exceeds'),
+        );
       },
     );
 
@@ -3076,8 +3821,15 @@ Found 2 Dart Tooling Daemon instance(s):
   await waitForDom(() => Math.round(q('#image-wrap').getBoundingClientRect().width) === 240, 'third 240x100 render');
   q('#compare-btn').click();
   const wrapNarrowOn = Math.round(q('#image-wrap').getBoundingClientRect().width), narrowAfterWidthPct = q('#preview-img').style.width;
+  const narrowImgRect = q('#preview-img').getBoundingClientRect(), narrowStageRect = q('#stage-canvas').getBoundingClientRect();
+  q('#stage-canvas').dispatchEvent(new cw.MouseEvent('click', {
+    bubbles: true, cancelable: true,
+    clientX: narrowImgRect.left + narrowImgRect.width * 0.5, clientY: narrowImgRect.top + narrowImgRect.height * 0.5,
+  }));
+  const pinStagePctInNarrowCompare = Math.round(((q('.selection-point').getBoundingClientRect().left - narrowStageRect.left) / narrowStageRect.width) * 100);
   q('#compare-btn').click();
   const wrapNarrowOff = Math.round(q('#image-wrap').getBoundingClientRect().width);
+  q('#pin-clear').click();
 
   const galleryItems = [
     {id: 'package:my_app/a.dart::p1', name: 'One', renderedWidth: 300, renderedHeight: 100, imageBase64: png300, hasErrors: false, diagnostics: []},
@@ -3109,7 +3861,7 @@ Found 2 Dart Tooling Daemon instance(s):
     beforeClip50, afterClip50, beforeWidthPct, afterWidthPct, alignedTopLeft, labelsVisible,
     sliderAfterDrag: Math.round(sliderAfterDrag), beforeClip75, afterClip75, selectionsAfterCurtainDrag,
     wrapOffW: Math.round(wrapOff.width), wrapOffH: Math.round(wrapOff.height), clipClearedOff,
-    wrapNarrowOn, narrowAfterWidthPct, wrapNarrowOff,
+    wrapNarrowOn, narrowAfterWidthPct, pinStagePctInNarrowCompare, wrapNarrowOff,
     cardsDuringSync, sameCardNodeDuringSync, galleryVisibleDuringSync, badgeDuringSync,
     cardsAfterSync: qa('.gallery-card').length,
   };
@@ -3134,6 +3886,7 @@ Found 2 Dart Tooling Daemon instance(s):
           'clipClearedOff': true,
           'wrapNarrowOn': 480,
           'narrowAfterWidthPct': '50%',
+          'pinStagePctInNarrowCompare': 25,
           'wrapNarrowOff': 240,
           'cardsDuringSync': 2,
           'sameCardNodeDuringSync': true,

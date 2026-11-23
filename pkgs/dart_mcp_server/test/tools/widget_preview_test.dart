@@ -11,6 +11,7 @@ import 'package:dart_mcp/client.dart';
 import 'package:dart_mcp_server/src/features_configuration.dart';
 import 'package:dart_mcp_server/src/mixins/dtd.dart';
 import 'package:dart_mcp_server/src/mixins/widget_preview.dart';
+import 'package:dart_mcp_server/src/mixins/widget_preview_viewer_html.dart';
 import 'package:dart_mcp_server/src/server.dart';
 import 'package:dart_mcp_server/src/utils/names.dart';
 import 'package:dart_mcp_server/src/utils/sdk.dart';
@@ -30,6 +31,11 @@ const _defaultWebPreviewUri = 'http://localhost:54321';
 const _samplePngBase64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWj'
     'R9awAAAABJRU5ErkJggg==';
+const _livePaneRpcConfig = <String, Object?>{
+  'uri': 'pane://preview-host/live',
+  'method': 'custom.host/open-pane',
+  'params': <String, Object?>{'paneType': 'docked'},
+};
 
 void main() {
   group('WidgetPreviewSupport', () {
@@ -1657,6 +1663,71 @@ Found 2 Dart Tooling Daemon instance(s):
       },
     );
 
+    test('exposes MCP App viewer resource and attaches ui metadata to '
+        'render_widget_preview', () async {
+      final renderTool = (await client.listTools(
+        ListToolsRequest(),
+      )).tools.singleWhere((t) => t.name == ToolNames.renderWidgetPreview.name);
+      expect(renderTool.inputSchema.required, [ParameterNames.root]);
+      expect((renderTool as Map<String, Object?>)['_meta'], {
+        'ui': {'resourceUri': WidgetPreviewSupport.widgetPreviewViewerUri},
+      });
+
+      final viewerResource =
+          (await client.listResources(
+            ListResourcesRequest(),
+          )).resources.singleWhere(
+            (r) => r.uri == WidgetPreviewSupport.widgetPreviewViewerUri,
+          );
+      expect(viewerResource.uri, 'ui://widget-preview/viewer.html');
+      expect(viewerResource.mimeType, 'text/html;profile=mcp-app');
+      expect(viewerResource.meta, {
+        'ui': {'prefersBorder': false},
+      });
+
+      final textContent =
+          (await client.readResource(
+                ReadResourceRequest(
+                  uri: WidgetPreviewSupport.widgetPreviewViewerUri,
+                ),
+              )).contents.single
+              as TextResourceContents;
+      expect(textContent.uri, 'ui://widget-preview/viewer.html');
+      expect(textContent.mimeType, 'text/html;profile=mcp-app');
+      expect(textContent.meta, {
+        'ui': {'prefersBorder': false},
+      });
+      for (final token in [
+        '<!DOCTYPE html>',
+        'ui/initialize',
+        'ui/notifications/initialized',
+        'ui/notifications/tool-input',
+        'ui/notifications/tool-result',
+        'ui/notifications/host-context-changed',
+        'ui/notifications/size-changed',
+        'ui/resource-teardown',
+        'ui/update-model-context',
+        'ui/message',
+        'ui/open-link',
+        'LIVE_PANE_RPC',
+        'list_widget_previews',
+        'render_widget_preview',
+        '--color-background-primary',
+        '--color-text-primary',
+        '--font-sans',
+        'ResizeObserver',
+        'id="all-previews-btn"',
+        'id="gallery-root"',
+        '.stage.gallery-mode',
+        'max-height: 500px; overflow-y: auto',
+        'Interact Live (60fps)',
+        'Attach to Chat',
+        'Send',
+      ]) {
+        expect(textContent.text, contains(token));
+      }
+    });
+
     test(
       'round-trips structuredContent root back into list_widget_previews and '
       'render_widget_preview including symlinked roots',
@@ -2382,6 +2453,85 @@ Found 2 Dart Tooling Daemon instance(s):
       );
     });
 
+    test(
+      'viewer.html embeds optional DART_MCP_LIVE_PREVIEW_PANE and falls back '
+      'to SEP-1865 ui/open-link',
+      () async {
+        final stockHtml =
+            ((await client.readResource(
+                      ReadResourceRequest(
+                        uri: WidgetPreviewSupport.widgetPreviewViewerUri,
+                      ),
+                    )).contents.single
+                    as TextResourceContents)
+                .text;
+        expect(stockHtml, contains('const LIVE_PANE_RPC = null;'));
+        expect(stockHtml, contains('ui/open-link'));
+        expect(stockHtml, contains('livePreviewUrl'));
+        expect(stockHtml, isNot(contains("new URL('/live'")));
+
+        expect(
+          buildWidgetPreviewViewerHtml(livePreviewPaneRpc: _livePaneRpcConfig),
+          contains(
+            'const LIVE_PANE_RPC = {"uri":"pane://preview-host/live",'
+            '"method":"custom.host/open-pane","params":{"paneType":"docked"}};',
+          ),
+        );
+
+        expect(parseLivePreviewPaneEnv(null), isNull);
+        expect(parseLivePreviewPaneEnv('   '), isNull);
+        for (final invalid in ['{not-json', '{"uri":"x"}']) {
+          expect(() => parseLivePreviewPaneEnv(invalid), throwsFormatException);
+        }
+      },
+    );
+
+    test(
+      'viewer.html supports single-preview and gallery zoom controls, '
+      'scrollbar-safe centering, shortcuts, and live zoom forwarding',
+      () async {
+        final html =
+            ((await client.readResource(
+                      ReadResourceRequest(
+                        uri: WidgetPreviewSupport.widgetPreviewViewerUri,
+                      ),
+                    )).contents.single
+                    as TextResourceContents)
+                .text;
+
+        expect(html, isNot(contains('\u2014')));
+        for (final token in [
+          'aria-label="Zoom"',
+          'id="zoom-out-btn"',
+          'id="zoom-reset-btn"',
+          'id="zoom-in-btn"',
+          'MIN_ZOOM = 0.25, MAX_ZOOM = 4.0, ZOOM_STEP = 0.25',
+          '--wp-gallery-col-min',
+          '--wp-gallery-thumb-max-h',
+          '--wp-gallery-thumb-min-h',
+          '#image-wrap { position: relative; display: inline-block; '
+              'margin: auto; flex-shrink: 0;',
+          '.stage-message { max-width: min(520px, 100%); '
+              'margin: auto; flex-shrink: 0;',
+          '{passive: false}',
+        ]) {
+          expect(html, contains(token));
+        }
+        final stageCssStart = html.indexOf('.stage {');
+        final galleryModeCssStart = html.indexOf('.stage.gallery-mode {');
+        expect(stageCssStart, greaterThanOrEqualTo(0));
+        expect(galleryModeCssStart, greaterThan(stageCssStart));
+        expect(
+          html.substring(stageCssStart, galleryModeCssStart),
+          allOf(
+            contains('align-items: flex-start; justify-content: flex-start;'),
+            isNot(contains('align-items: center')),
+            isNot(contains('justify-content: center')),
+          ),
+        );
+      },
+    );
+
     test('normalizes livePreviewUrl with /live for root, subpath, and '
         'idempotent /live webPreviewUri values', () async {
       var currentWebPreviewUri = 'http://localhost:36967';
@@ -2416,6 +2566,97 @@ Found 2 Dart Tooling Daemon instance(s):
           reason: webPreviewUri,
         );
       }
+    });
+
+    test('viewer.html cancels stale rerender on tool-cancelled, responds to '
+        'resource-teardown, and sanitizes non-http status URLs in headless '
+        'Chrome', () async {
+      final res = await _runViewerChromeTest(client, '''
+  postResult({
+    root: 'file:///project', previewId: 'package:app/a.dart::p1', name: 'P1',
+    renderedWidth: 200, renderedHeight: 100, pixelRatio: 1,
+    imageBase64: '$_samplePngBase64', webPreviewUri: 'javascript:alert(1)',
+    hasErrors: false, diagnostics: [],
+  });
+  await waitForDom(() => !q('#image-wrap').hidden && q('#preview-img').complete, 'single-img');
+
+  q('#live-btn').click();
+  await waitForDom(() => q('#status-text').textContent.includes('javascript:alert(1)'), 'unsafe-url-status');
+  const hasAnchorForJsUrl = q('#status-text a') !== null;
+
+  q('#sync-btn').click();
+  await waitForDom(() => pendingRenderResolvers.length === 1, 'sync-in-flight');
+  cw.postMessage({jsonrpc: '2.0', method: 'ui/notifications/tool-cancelled', params: {reason: 'user stopped'}}, '*');
+  await waitForDom(() => q('#status-text').textContent === 'Preview cancelled: user stopped', 'cancelled-status');
+  pendingRenderResolvers.shift()();
+  for (let i = 0; i < 5; i++) await yieldMacro();
+  const statusAfterStaleResolve = q('#status-text').textContent;
+
+  const teardownPromise = new Promise((resolve) => {
+    const handler = (ev) => {
+      if (ev.data?.id === 9999) {
+        window.removeEventListener('message', handler);
+        resolve(ev.data.result);
+      }
+    };
+    window.addEventListener('message', handler);
+  });
+  cw.postMessage({jsonrpc: '2.0', id: 9999, method: 'ui/resource-teardown', params: {}}, '*');
+  payload = {ok: true, hasAnchorForJsUrl, statusAfterStaleResolve, teardownResult: await teardownPromise};
+''');
+      if (res == null) return;
+      expect(res['hasAnchorForJsUrl'], isFalse);
+      expect(res['statusAfterStaleResolve'], 'Preview cancelled: user stopped');
+      expect(res['teardownResult'], <String, Object?>{});
+    });
+
+    test('viewer.html resets imageDecodePending on 0-inline gallery and '
+        'cancels lazy fetch on cached card click in headless Chrome', () async {
+      final res = await _runViewerChromeTest(client, '''
+  postResult({
+    root: 'file:///project', previewId: 'package:app/a.dart::p1', name: 'P1',
+    renderedWidth: 120, renderedHeight: 120, pixelRatio: 1,
+    imageBase64: '$_samplePngBase64', hasErrors: false, diagnostics: [],
+  });
+  const sizeCountBeforeZeroInline = window.sentMessages.filter((m) => m.method === 'ui/notifications/size-changed').length;
+  postResult({
+    root: 'file:///project', previewId: '*', isGallery: true, totalCount: 8, errorCount: 0,
+    previews: Array.from({length: 8}, (_, i) => ({
+      id: 'package:app/deferred.dart::d' + (i + 1), previewId: 'package:app/deferred.dart::d' + (i + 1),
+      name: 'D' + (i + 1), group: 'G', renderedWidth: 100, renderedHeight: 100,
+      imageDeferred: true, hasErrors: false, diagnostics: [],
+    })),
+  });
+  await waitForDom(() => !q('#gallery-root').hidden && qa('.gallery-thumb-note').length === 8, 'zero-inline-gallery');
+  await waitForDom(() => window.sentMessages.filter((m) => m.method === 'ui/notifications/size-changed').length > sizeCountBeforeZeroInline, 'zero-inline-size-changed');
+  const sizeCountAfterZeroInline = window.sentMessages.filter((m) => m.method === 'ui/notifications/size-changed').length;
+
+  lazyFetchCalls.length = 0;
+  pendingRenderResolvers.length = 0;
+  postResult({
+    root: 'file:///project', previewId: '*', isGallery: true, totalCount: 3, errorCount: 0,
+    previews: [
+      {id: 'package:app/cached.dart::c1', previewId: 'package:app/cached.dart::c1', name: 'Cached', group: 'G', renderedWidth: 150, renderedHeight: 150, imageBase64: '$_samplePngBase64', hasErrors: false, diagnostics: []},
+      {id: 'package:app/deferred.dart::d1', previewId: 'package:app/deferred.dart::d1', name: 'D1', group: 'G', renderedWidth: 100, renderedHeight: 100, imageDeferred: true, hasErrors: false, diagnostics: []},
+      {id: 'package:app/deferred.dart::d2', previewId: 'package:app/deferred.dart::d2', name: 'D2', group: 'G', renderedWidth: 100, renderedHeight: 100, imageDeferred: true, hasErrors: false, diagnostics: []},
+    ],
+  });
+  await waitForDom(() => lazyFetchCalls.length === 1, 'first-lazy-fetch');
+  qa('.gallery-card')[0].click();
+  await waitForDom(() => !q('#image-wrap').hidden, 'cached-card-focused');
+  pendingRenderResolvers.shift()();
+  for (let i = 0; i < 10; i++) await yieldMacro();
+
+  payload = {ok: true, sizeCountBeforeZeroInline, sizeCountAfterZeroInline, lazyCallsAfterCachedClick: [...lazyFetchCalls]};
+''');
+      if (res == null) return;
+      expect(
+        res['sizeCountAfterZeroInline'] as int,
+        greaterThan(res['sizeCountBeforeZeroInline'] as int),
+      );
+      expect(res['lazyCallsAfterCachedClick'], [
+        'package:app/deferred.dart::d1',
+      ]);
     });
 
     test('resolves Pub Workspace member roots to approved enclosing workspace '
@@ -2757,6 +2998,151 @@ Found 2 Dart Tooling Daemon instance(s):
         isTrue,
       );
     });
+
+    test('viewer.html supports Before/After curtain slider and Copy ID pill '
+        'in headless Chrome', () async {
+      const secondPngBase64 =
+          'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQ'
+          'DwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      final result = await _runViewerChromeTest(client, '''
+  const send = (imageBase64) => postResult({
+    root: 'file:///project', previewId: '$_cardPreviewId', name: 'Card',
+    renderedWidth: 320, renderedHeight: 200, pixelRatio: 1,
+    imageBase64, hasErrors: false, diagnostics: [],
+  });
+  send('$_samplePngBase64');
+  await waitForDom(() => !q('#copy-id-btn').hidden && q('#preview-img').getAttribute('src'), 'first render');
+  const copyVisible = !q('#copy-id-btn').hidden, compareHiddenInitially = q('#compare-btn').hidden;
+  send('$secondPngBase64');
+  await waitForDom(() => !q('#compare-btn').hidden, 'compare btn');
+  const compareVisibleAfterEdit = !q('#compare-btn').hidden;
+  q('#compare-btn').click();
+  payload = {
+    ok: true, copyVisible, compareHiddenInitially, compareVisibleAfterEdit,
+    compareBarVisible: !q('#compare-bar').hidden, beforeVisible: !q('#preview-img-before').hidden,
+  };
+''');
+      if (result == null) return;
+      expect(result, {
+        'ok': true,
+        'copyVisible': true,
+        'compareHiddenInitially': true,
+        'compareVisibleAfterEdit': true,
+        'compareBarVisible': true,
+        'beforeVisible': true,
+      });
+    });
+
+    test(
+      'viewer.html clips disjoint Before/After panes at unified dimensions '
+      'and keeps gallery cards mounted during Sync Reload in headless Chrome',
+      () async {
+        final result = await _runViewerChromeTest(client, '''
+  const png300 = makePng(300, 100, '#ef4444'), png480 = makePng(480, 100, '#2563eb'), png240 = makePng(240, 100, '#16a34a');
+  const sendSingle = (w, h, imageBase64) => postResult({
+    root: 'file:///project', previewId: '$_cardPreviewId', name: 'Card',
+    renderedWidth: w, renderedHeight: h, pixelRatio: 1, imageBase64, hasErrors: false, diagnostics: [],
+  });
+
+  sendSingle(300, 100, png300);
+  await waitForDom(() => !q('#image-wrap').hidden && Math.round(q('#image-wrap').getBoundingClientRect().width) === 300, 'first 300x100 render');
+  sendSingle(480, 100, png480);
+  await waitForDom(() => !q('#compare-btn').hidden && Math.round(q('#image-wrap').getBoundingClientRect().width) === 480, 'second 480x100 render');
+
+  q('#compare-btn').click();
+  const normClip = (s) => (s || '').replace(/0px/g, '0');
+  const wrapOn = q('#image-wrap').getBoundingClientRect(), stageCanvasRect = q('#stage-canvas').getBoundingClientRect();
+  const beforeImgRect = q('#preview-img-before').getBoundingClientRect(), afterImgRect = q('#preview-img').getBoundingClientRect();
+  const beforeClip50 = normClip(q('#compare-pane-before').style.clipPath), afterClip50 = normClip(q('#compare-pane-after').style.clipPath);
+  const beforeWidthPct = q('#preview-img-before').style.width, afterWidthPct = q('#preview-img').style.width;
+  const alignedTopLeft =
+    Math.abs(beforeImgRect.left - stageCanvasRect.left) < 1 && Math.abs(afterImgRect.left - stageCanvasRect.left) < 1 &&
+    Math.abs(beforeImgRect.top - stageCanvasRect.top) < 1 && Math.abs(afterImgRect.top - stageCanvasRect.top) < 1;
+  const labelsVisible = !q('#compare-label-before').hidden && !q('#compare-label-after').hidden;
+
+  const yMid = stageCanvasRect.top + stageCanvasRect.height * 0.5;
+  dragOn(q('#compare-curtain'), stageCanvasRect.left + stageCanvasRect.width * 0.5, yMid, stageCanvasRect.left + stageCanvasRect.width * 0.75, yMid, {pointerId: 7});
+  const sliderAfterDrag = Number(q('#compare-slider').value);
+  const beforeClip75 = normClip(q('#compare-pane-before').style.clipPath), afterClip75 = normClip(q('#compare-pane-after').style.clipPath);
+  const selectionsAfterCurtainDrag = qa('#pin-chips .pin-chip').length;
+
+  q('#compare-btn').click();
+  const wrapOff = q('#image-wrap').getBoundingClientRect();
+  const clipClearedOff = q('#compare-pane-before').style.clipPath === '' && q('#compare-pane-after').style.clipPath === '' && q('#preview-img').style.clipPath === '';
+
+  q('#compare-slider').value = '50';
+  q('#compare-slider').dispatchEvent(new cw.Event('input', {bubbles: true}));
+  sendSingle(240, 100, png240);
+  await waitForDom(() => Math.round(q('#image-wrap').getBoundingClientRect().width) === 240, 'third 240x100 render');
+  q('#compare-btn').click();
+  const wrapNarrowOn = Math.round(q('#image-wrap').getBoundingClientRect().width), narrowAfterWidthPct = q('#preview-img').style.width;
+  q('#compare-btn').click();
+  const wrapNarrowOff = Math.round(q('#image-wrap').getBoundingClientRect().width);
+
+  const galleryItems = [
+    {id: 'package:my_app/a.dart::p1', name: 'One', renderedWidth: 300, renderedHeight: 100, imageBase64: png300, hasErrors: false, diagnostics: []},
+    {id: 'package:my_app/a.dart::p2', name: 'Two', renderedWidth: 300, renderedHeight: 100, imageBase64: png480, hasErrors: false, diagnostics: []},
+  ];
+  postResult({root: 'file:///project', previewId: '*', isGallery: true, totalCount: 2, errorCount: 0, previews: galleryItems});
+  await waitForDom(() => qa('.gallery-card').length === 2 && qa('.gallery-thumb-img').length === 2, 'gallery mounted');
+  const firstCardBeforeSync = q('.gallery-card');
+  pendingRenderResolvers.length = 0;
+
+  q('#sync-btn').click();
+  await waitForDom(() => pendingRenderResolvers.length === 1, 'sync render request in flight');
+  const cardsDuringSync = qa('.gallery-card').length, sameCardNodeDuringSync = q('.gallery-card') === firstCardBeforeSync;
+  const galleryVisibleDuringSync = !q('#gallery-root').hidden && q('#stage-message').hidden;
+  const badgeDuringSync = !q('#loading-badge').hidden ? q('#loading-badge').textContent : '';
+
+  pendingRenderResolvers.shift()({
+    content: [],
+    structuredContent: {
+      root: 'file:///project', previewId: '*', isGallery: true, totalCount: 3, errorCount: 0,
+      previews: [...galleryItems, {id: 'package:my_app/a.dart::p3', name: 'Three', renderedWidth: 240, renderedHeight: 100, imageBase64: png240, hasErrors: false, diagnostics: []}],
+    },
+  });
+  await waitForDom(() => qa('.gallery-card').length === 3 && q('#loading-badge').hidden, 'synced gallery applied');
+
+  payload = {
+    ok: true,
+    wrapOnW: Math.round(wrapOn.width), wrapOnH: Math.round(wrapOn.height),
+    beforeClip50, afterClip50, beforeWidthPct, afterWidthPct, alignedTopLeft, labelsVisible,
+    sliderAfterDrag: Math.round(sliderAfterDrag), beforeClip75, afterClip75, selectionsAfterCurtainDrag,
+    wrapOffW: Math.round(wrapOff.width), wrapOffH: Math.round(wrapOff.height), clipClearedOff,
+    wrapNarrowOn, narrowAfterWidthPct, wrapNarrowOff,
+    cardsDuringSync, sameCardNodeDuringSync, galleryVisibleDuringSync, badgeDuringSync,
+    cardsAfterSync: qa('.gallery-card').length,
+  };
+''');
+        if (result == null) return;
+        expect(result['wrapOnH'], closeTo(100, 2));
+        expect(result['wrapOffH'], closeTo(100, 2));
+        expect(result, {
+          ...result,
+          'wrapOnW': 480,
+          'beforeClip50': 'inset(0 50% 0 0)',
+          'afterClip50': 'inset(0 0 0 50%)',
+          'beforeWidthPct': '62.5%',
+          'afterWidthPct': '100%',
+          'alignedTopLeft': true,
+          'labelsVisible': true,
+          'sliderAfterDrag': 75,
+          'beforeClip75': 'inset(0 25% 0 0)',
+          'afterClip75': 'inset(0 0 0 75%)',
+          'selectionsAfterCurtainDrag': 0,
+          'wrapOffW': 480,
+          'clipClearedOff': true,
+          'wrapNarrowOn': 480,
+          'narrowAfterWidthPct': '50%',
+          'wrapNarrowOff': 240,
+          'cardsDuringSync': 2,
+          'sameCardNodeDuringSync': true,
+          'galleryVisibleDuringSync': true,
+          'badgeDuringSync': 'Syncing...',
+          'cardsAfterSync': 3,
+        });
+      },
+    );
   });
 }
 
@@ -3144,5 +3530,185 @@ final class _ControllableProcess implements Process {
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     if (_exitOnKill) unawaited(completeExit(-9));
     return true;
+  }
+}
+
+Future<Map<String, Object?>?> _runViewerChromeTest(
+  ServerConnection client,
+  String testScript, {
+  int iframeWidth = 760,
+  Map<String, Object?>? livePreviewPaneRpc,
+  bool serverTools = true,
+}) async {
+  const localPm = LocalProcessManager();
+  final chromeBin = const [
+    'google-chrome',
+    'chromium',
+    'chromium-browser',
+  ].firstWhereOrNull(localPm.canRun);
+  if (chromeBin == null) {
+    markTestSkipped('No headless Chrome binary available on PATH.');
+    return null;
+  }
+
+  final viewerHtml = livePreviewPaneRpc != null
+      ? buildWidgetPreviewViewerHtml(livePreviewPaneRpc: livePreviewPaneRpc)
+      : ((await client.readResource(
+                  ReadResourceRequest(
+                    uri: WidgetPreviewSupport.widgetPreviewViewerUri,
+                  ),
+                )).contents.single
+                as TextResourceContents)
+            .text;
+  final escapedSrcdoc = const HtmlEscape(
+    HtmlEscapeMode.attribute,
+  ).convert(viewerHtml);
+
+  final harnessHtml =
+      '''
+<!DOCTYPE html>
+<html>
+<body style="margin:0">
+<iframe id="f" srcdoc="$escapedSrcdoc" style="width:${iframeWidth}px;height:680px;border:0"></iframe>
+<pre id="chrome-test-result"></pre>
+<script>
+window.sentMessages = [];
+let pendingRenderResolvers = [], lazyFetchCalls = [], failSaveSelection = false, forcePaneError = false;
+window.addEventListener('message', (ev) => {
+  const msg = ev.data;
+  if (!msg || msg.jsonrpc !== '2.0') return;
+  window.sentMessages.push(msg);
+  if (msg.method === 'ui/initialize') {
+    ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {
+      protocolVersion: '2026-01-26',
+      hostCapabilities: {serverTools: $serverTools, updateModelContext: true, message: true},
+      hostContext: {theme: 'light'},
+    }}, '*');
+  } else if (msg.method === 'tools/call') {
+    const toolName = msg.params?.name;
+    if (toolName === 'list_widget_previews') {
+      ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {structuredContent: {previews: []}}}, '*');
+    } else if (toolName === 'save_widget_preview_selection') {
+      ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: failSaveSelection
+        ? {isError: true, content: [{type: 'text', text: 'Save rejected'}]}
+        : {content: [{type: 'text', text: '{}'}], structuredContent: {count: (msg.params?.arguments?.selections || []).length}},
+      }, '*');
+    } else if (toolName === 'render_widget_preview') {
+      const pid = msg.params?.arguments?.previewId;
+      const isDeferred = pid === 'package:app/deferred.dart::d1' || pid === 'package:app/deferred.dart::d2';
+      if (isDeferred) lazyFetchCalls.push(pid);
+      pendingRenderResolvers.push((customResult) => ev.source.postMessage({
+        jsonrpc: '2.0', id: msg.id, result: customResult || {
+          content: [], structuredContent: {
+            root: 'file:///project', previewId: pid, renderedWidth: isDeferred ? 100 : 200,
+            renderedHeight: 100, pixelRatio: 1, imageBase64: '$_samplePngBase64', hasErrors: false, diagnostics: [],
+          },
+        },
+      }, '*'));
+    }
+  } else if (msg.method === 'ui/update-model-context' || msg.method === 'ui/message') {
+    ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {}}, '*');
+  } else if (msg.method === 'custom.host/open-pane') {
+    ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: forcePaneError ? {isError: true} : {}}, '*');
+  } else if (msg.method === 'ui/open-link') {
+    ev.source.postMessage({jsonrpc: '2.0', id: msg.id, result: {isError: true}}, '*');
+  }
+});
+(async () => {
+  const out = document.getElementById('chrome-test-result');
+  let payload;
+  try {
+    const iframe = document.getElementById('f');
+    const yieldMacro = () => new Promise((r) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = r;
+      ch.port2.postMessage(0);
+    });
+    const waitForDom = async (pred, label) => {
+      for (let i = 0; i < 20000; i++) {
+        if (pred()) return;
+        await (i % 20 === 19 ? new Promise((r) => setTimeout(r, 1)) : yieldMacro());
+      }
+      throw new Error('Timed out waiting for ' + label);
+    };
+    await waitForDom(() => window.sentMessages.some((m) => m.method === 'ui/notifications/initialized'), 'init');
+    const cw = iframe.contentWindow, doc = iframe.contentDocument;
+    cw.requestAnimationFrame = (fn) => cw.setTimeout(fn, 0);
+    const q = (sel) => doc.querySelector(sel), qa = (sel) => Array.from(doc.querySelectorAll(sel));
+    const sentAfter = (idx) => window.sentMessages.slice(idx);
+    const postResult = (structuredContent, content = []) =>
+      cw.postMessage({jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: {content, structuredContent}}, '*');
+    const makePng = (w, h, color = '#2563eb') => {
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      const ctx = c.getContext('2d'); ctx.fillStyle = color; ctx.fillRect(0, 0, w, h);
+      return c.toDataURL('image/png').split(',')[1];
+    };
+    const dragOn = (el, x1, y1, x2, y2, opts = {}) => {
+      const b = {bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: opts.pointerId || 1, shiftKey: Boolean(opts.shiftKey)};
+      el.dispatchEvent(new cw.PointerEvent('pointerdown', {...b, clientX: x1, clientY: y1}));
+      cw.dispatchEvent(new cw.PointerEvent('pointermove', {...b, clientX: (x1 + x2) / 2, clientY: (y1 + y2) / 2}));
+      const mid = opts.checkMarquee ? !opts.checkMarquee.hidden : null;
+      cw.dispatchEvent(new cw.PointerEvent('pointermove', {...b, clientX: x2, clientY: y2}));
+      cw.dispatchEvent(new cw.PointerEvent('pointerup', {...b, clientX: x2, clientY: y2}));
+      return mid;
+    };
+    const captureLiveUrls = async () => {
+      const idx = window.sentMessages.length; forcePaneError = true; q('#live-btn').click();
+      await waitForDom(() => sentAfter(idx).some((m) => m.method === 'ui/open-link'), 'live-open');
+      const recent = sentAfter(idx);
+      return {
+        paneUri: recent.find((m) => m.method === 'custom.host/open-pane')?.params?.uri,
+        liveUrl: recent.find((m) => m.method === 'ui/open-link')?.params?.url,
+      };
+    };
+$testScript
+  } catch (err) {
+    payload = {ok: false, error: String(err && err.stack || err)};
+  }
+  out.textContent = JSON.stringify(payload);
+})();
+</script>
+</body>
+</html>
+''';
+
+  final tempDir = await Directory.systemTemp.createTemp('wp_chrome_');
+  try {
+    final harnessFile = File('${tempDir.path}/harness.html')
+      ..writeAsStringSync(harnessHtml);
+    final userDataDir = Directory('${tempDir.path}/profile')..createSync();
+    final procResult = await Process.run(chromeBin, [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--no-proxy-server',
+      '--user-data-dir=${userDataDir.path}',
+      '--virtual-time-budget=30000',
+      '--dump-dom',
+      harnessFile.uri.toString(),
+    ]).timeout(const Duration(seconds: 30));
+
+    expect(procResult.exitCode, 0, reason: '${procResult.stderr}');
+    final match = RegExp(
+      r'<pre id="chrome-test-result">([^<]+)</pre>',
+    ).firstMatch(procResult.stdout as String);
+    expect(match, isNotNull, reason: 'Missing chrome-test-result in DOM');
+    final rawJson = match!
+        .group(1)!
+        .replaceAll('&quot;', '"')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>');
+    final res = (jsonDecode(rawJson) as Map<Object?, Object?>)
+        .cast<String, Object?>();
+    expect(res['ok'], isTrue, reason: '$res');
+    return res;
+  } finally {
+    try {
+      await tempDir.delete(recursive: true);
+    } on FileSystemException {
+      // Ignore cleanup errors.
+    }
   }
 }

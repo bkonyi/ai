@@ -29,6 +29,7 @@ import '../utils/package_uris.dart';
 import '../utils/process_manager.dart';
 import '../utils/sdk.dart';
 import 'dtd.dart';
+import 'widget_preview_viewer_html.dart';
 
 part 'widget_preview_formatting.dart';
 part 'widget_preview_headless.dart';
@@ -93,24 +94,28 @@ const _layoutPhase = 'layout';
 const _lenientUtf8Decoder = Utf8Decoder(allowMalformed: true);
 const _listFlag = '--list';
 const _listPreviewsMethod = 'listPreviews';
+const _livePreviewPaneEnvVar = 'DART_MCP_LIVE_PREVIEW_PANE';
 const _livePreviewUrlKey = 'livePreviewUrl';
 const _liveSegment = 'live';
 const _machineFlag = '--machine';
 const _maxCollectedLogLines = 500;
 const _maxInlineGalleryImageChars = 650_000;
 const _maxPumpMs = 2_000;
+const _mcpAppMimeType = 'text/html;profile=mcp-app';
 const _minimumFlutterVersion = 'Flutter >= 3.50';
 const _minRemainingGalleryImageBudget = 8_192;
 const _paramsKey = 'params';
 const _phaseKey = 'phase';
 const _pixelRatioKey = 'pixelRatio';
 const _pngMimeType = 'image/png';
+const _prefersBorderKey = 'prefersBorder';
 const _previewScaffoldServicePrefix = 'PreviewScaffold';
 const _previewServiceKey = 'previewService';
 const _previewsKey = 'previews';
 const _projectRootKey = 'projectRoot';
 const _renderedHeightKey = 'renderedHeight';
 const _renderedWidthKey = 'renderedWidth';
+const _resourceUriKey = 'resourceUri';
 const _rpcErrorKind = 'rpc_error';
 const _scaffoldConnectedEvent = 'Connected';
 const _scaffoldConnectedKey = 'scaffoldConnected';
@@ -131,6 +136,7 @@ const _textScaleFragmentKey = 'textScale';
 const _timeoutMsKey = 'timeoutMs';
 const _toolingDaemonCommand = 'tooling-daemon';
 const _totalCountKey = 'totalCount';
+const _uiMetaKey = 'ui';
 const _unchangedFromPreviousKey = 'unchangedFromPrevious';
 const _uriKey = 'uri';
 const _urlKey = 'url';
@@ -179,6 +185,11 @@ base mixin WidgetPreviewSupport
 
   /// Bridges `@protected` [connectedDtds] for part-file extension methods.
   Iterable<DartToolingDaemon> get _connectedDtds => connectedDtds;
+
+  /// Optional host IDE live-preview pane RPC configuration parsed from
+  /// `DART_MCP_LIVE_PREVIEW_PANE`.
+  late final Map<String, Object?>? _livePreviewPaneRpc =
+      parseLivePreviewPaneEnv(Platform.environment[_livePreviewPaneEnvVar]);
 
   /// Connects to a DTD WebSocket URI. Overridable for testing.
   @visibleForTesting
@@ -229,8 +240,27 @@ base mixin WidgetPreviewSupport
     registerTool(listWidgetPreviewsTool, _listWidgetPreviews);
     registerTool(renderWidgetPreviewTool, _renderWidgetPreview);
     registerTool(stopWidgetPreviewTool, _stopWidgetPreview);
+    addResource(widgetPreviewViewerResource, _readWidgetPreviewViewerResource);
     return super.initialize(request);
   }
+
+  /// Resource URI for the interactive MCP App widget preview viewer.
+  @visibleForTesting
+  static const widgetPreviewViewerUri = 'ui://widget-preview/viewer.html';
+
+  /// MCP App UI resource registered for [renderWidgetPreviewTool].
+  @visibleForTesting
+  static final widgetPreviewViewerResource = Resource(
+    uri: widgetPreviewViewerUri,
+    name: 'Flutter Widget Preview Viewer',
+    description:
+        'Interactive MCP App UI for inspecting, resizing, theming, '
+        'annotating, and opening live Flutter widget previews.',
+    mimeType: _mcpAppMimeType,
+    meta: Meta.fromMap(const {
+      _uiMetaKey: {_prefersBorderKey: false},
+    }),
+  );
 
   /// All MCP tools exposed by [WidgetPreviewSupport].
   @visibleForTesting
@@ -288,6 +318,9 @@ base mixin WidgetPreviewSupport
       title: 'Render widget preview',
       readOnlyHint: true,
     ),
+    meta: Meta.fromMap(const {
+      _uiMetaKey: {_resourceUriKey: widgetPreviewViewerUri},
+    }),
     inputSchema: Schema.object(
       properties: {
         ParameterNames.root: rootSchema,
@@ -375,6 +408,60 @@ base mixin WidgetPreviewSupport
   @visibleForTesting
   static List<Uri> parseDtdListOutput(String output) =>
       _parseDtdListOutput(output);
+
+  /// Serves the self-contained MCP App viewer HTML for
+  /// [widgetPreviewViewerUri] and records resource-read analytics.
+  ReadResourceResult _readWidgetPreviewViewerResource(
+    ReadResourceRequest request,
+  ) {
+    final watch = Stopwatch()..start();
+    final html = buildWidgetPreviewViewerHtml(
+      livePreviewPaneRpc: _livePreviewPaneRpc,
+    );
+    final result = ReadResourceResult(
+      contents: [
+        TextResourceContents(
+          uri: request.uri,
+          text: html,
+          mimeType: _mcpAppMimeType,
+          meta: Meta.fromMap(const {
+            _uiMetaKey: {_prefersBorderKey: false},
+          }),
+        ),
+      ],
+    );
+    watch.stop();
+    _trySendReadResourceAnalytics(
+      kind: .widgetPreviewViewer,
+      length: result.contents.length,
+      elapsedMilliseconds: watch.elapsedMilliseconds,
+    );
+    return result;
+  }
+
+  /// Sends a best-effort [AnalyticsEvent.readResource] metric for [kind].
+  void _trySendReadResourceAnalytics({
+    required int elapsedMilliseconds,
+    required ResourceKind kind,
+    required int length,
+  }) {
+    try {
+      analytics?.send(
+        createDartMCPEvent(
+          clientInfo: clientInfo,
+          serverInfo: implementation,
+          type: AnalyticsEvent.readResource.name,
+          additionalData: ReadResourceMetrics(
+            kind: kind,
+            length: length,
+            elapsedMilliseconds: elapsedMilliseconds,
+          ),
+        ),
+      );
+    } on Object catch (e) {
+      log(.warning, 'Error sending analytics event: $e');
+    }
+  }
 
   /// Handles [listWidgetPreviewsTool] by resolving or starting a preview
   /// session and querying `listPreviews` over DTD.
@@ -643,4 +730,36 @@ base mixin WidgetPreviewSupport
     }
     await super.shutdown();
   }
+}
+
+/// Parses the `DART_MCP_LIVE_PREVIEW_PANE` JSON configuration.
+///
+/// Expects a JSON object containing non-empty `method` and `uri` strings plus
+/// an optional `params` JSON object, returning `null` if [raw] is null or
+/// whitespace-only, or throwing a [FormatException] on invalid input.
+@visibleForTesting
+Map<String, Object?>? parseLivePreviewPaneEnv(String? raw) {
+  final trimmed = raw?.trim();
+  if (trimmed == null || trimmed.isEmpty) return null;
+  final decoded = jsonDecode(trimmed);
+  if (decoded case {
+    ParameterNames.method: final String method,
+    _uriKey: final String uri,
+  } when method.isNotEmpty && uri.isNotEmpty) {
+    final rawParams = decoded[_paramsKey];
+    if (rawParams != null && rawParams is! Map<String, Object?>) {
+      throw const FormatException(
+        '$_livePreviewPaneEnvVar "$_paramsKey" must be a JSON object.',
+      );
+    }
+    return {
+      ParameterNames.method: method,
+      _uriKey: uri,
+      if (rawParams is Map<String, Object?>) _paramsKey: rawParams,
+    };
+  }
+  throw const FormatException(
+    '$_livePreviewPaneEnvVar must be a JSON object with non-empty '
+    '"${ParameterNames.method}" and "$_uriKey" strings.',
+  );
 }

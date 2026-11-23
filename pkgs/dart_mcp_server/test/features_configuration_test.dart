@@ -19,6 +19,7 @@ import 'package:dart_mcp_server/src/mixins/prompts.dart';
 import 'package:dart_mcp_server/src/mixins/pub.dart';
 import 'package:dart_mcp_server/src/mixins/pub_dev_search.dart';
 import 'package:dart_mcp_server/src/mixins/roots_fallback_support.dart';
+import 'package:dart_mcp_server/src/mixins/widget_preview.dart';
 import 'package:test/test.dart';
 
 import 'test_harness.dart';
@@ -36,6 +37,7 @@ void main() {
       ...PubSupport.allTools,
       ...PubDevSupport.allTools,
       ...RootsFallbackSupport.allTools,
+      ...WidgetPreviewSupport.allTools,
     ];
 
     final allPrompts = [...DashPrompts.allPrompts];

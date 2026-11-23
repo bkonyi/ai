@@ -8,12 +8,15 @@ extension ParameterNames on Never {
   static const apps = 'apps';
   static const appUri = 'appUri';
   static const arguments = 'arguments';
+  static const brightness = 'brightness';
   static const column = 'column';
   static const command = 'command';
   static const directory = 'directory';
   static const dtdUri = 'dtdUri';
   static const empty = 'empty';
   static const enabled = 'enabled';
+  static const fileUri = 'fileUri';
+  static const height = 'height';
   static const isolateId = 'isolateId';
   static const line = 'line';
   static const method = 'method';
@@ -23,17 +26,21 @@ extension ParameterNames on Never {
   static const pid = 'pid';
   static const platform = 'platform';
   static const position = 'position';
+  static const previewId = 'previewId';
   static const projectType = 'projectType';
   static const query = 'query';
   static const root = 'root';
   static const roots = 'roots';
   static const searchDir = 'searchDir';
   static const summaryOnly = 'summaryOnly';
+  static const sync = 'sync';
   static const template = 'template';
+  static const textScaleFactor = 'textScaleFactor';
   static const uri = 'uri';
   static const uris = 'uris';
   static const userJourney = 'user_journey';
   static const webLaunchUri = 'webLaunchUri';
+  static const width = 'width';
 }
 
 /// The names of all the tools provided by the server.
@@ -52,6 +59,7 @@ enum ToolNames {
   launchApp('launch_app'),
   listDevices('list_devices'),
   listRunningApps('list_running_apps'),
+  listWidgetPreviews('list_widget_previews'),
   lsp('lsp'),
   pub('pub'),
   pubDevSearch('pub_dev_search'),
@@ -60,6 +68,7 @@ enum ToolNames {
   roots('roots'),
   runTests('run_tests'),
   stopApp('stop_app'),
+  stopWidgetPreview('stop_widget_preview'),
   vmService('vm_service'),
   widgetInspector('widget_inspector');
 

@@ -293,12 +293,31 @@ extension WithCustomMetrics on CallToolResult {
   set customMetrics(CustomMetrics? value) => _expando[this as Object] = value;
 }
 
+/// Custom metrics attached to widget preview tool calls.
+final class WidgetPreviewMetrics extends CustomMetrics {
+  WidgetPreviewMetrics({this.coldStart, this.previewCount});
+
+  /// Whether this tool call spawned a fresh headless widget preview session.
+  final bool? coldStart;
+
+  /// Total number of previews returned or rendered by the tool call.
+  final int? previewCount;
+
+  @override
+  Map<String, Object> toMap() => {
+    _coldStart: ?coldStart,
+    _previewCount: ?previewCount,
+  };
+}
+
+const _coldStart = 'coldStart';
 const _elapsedMilliseconds = 'elapsedMilliseconds';
 const _errorType = 'errorType';
 const _failureReason = 'failureReason';
 const _kind = 'kind';
 const _length = 'length';
 const _name = 'name';
+const _previewCount = 'previewCount';
 const _success = 'success';
 const _tool = 'tool';
 const _withArguments = 'withArguments';

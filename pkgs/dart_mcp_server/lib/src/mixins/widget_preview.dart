@@ -2,8 +2,8 @@
 // for details. All rights reserved. Use of this source code is governed by a
 // BSD-style license that can be found in the LICENSE file.
 
-/// A mixin that provides tools for discovering and managing Flutter widget
-/// previews via the Dart Tooling Daemon (DTD).
+/// A mixin that provides tools for discovering, rendering, and managing Flutter
+/// widget previews via the Dart Tooling Daemon (DTD).
 library;
 
 import 'dart:async';
@@ -32,14 +32,27 @@ import 'dtd.dart';
 
 part 'widget_preview_formatting.dart';
 part 'widget_preview_headless.dart';
+part 'widget_preview_render.dart';
 part 'widget_preview_roots.dart';
 part 'widget_preview_session.dart';
 
 /// Signature for connecting to a Dart Tooling Daemon WebSocket [uri].
 typedef DtdConnector = Future<DartToolingDaemon> Function(Uri uri);
 
+const _allPreviewsWildcard = '*';
 const _appUrlKey = 'appUrl';
+const _brightnessDark = 'dark';
+const _brightnessLight = 'light';
+const _buildPhase = 'build';
+const _capturePhase = 'capture';
 const _capturePreviewMethod = 'capturePreview';
+const _captureSkippedKey = 'captureSkipped';
+const _compileErrorKey = 'compileError';
+const _compileErrorKind = 'compile_error';
+const _compilePhase = 'compile';
+const _compileSuccessKey = 'compileSuccess';
+const _dataUriPrefix = 'data:';
+const _defaultGalleryCaptureTimeout = Duration(seconds: 45);
 const _defaultHeadlessIdleTimeout = Duration(minutes: 15);
 const _defaultHeadlessStartupTimeout = Duration(seconds: 90);
 const _defaultRpcTimeout = Duration(seconds: 45);
@@ -49,46 +62,85 @@ const _defaultScaffoldConnectTimeout = Duration(
 const _defaultScaffoldPollInterval = Duration(milliseconds: 50);
 const _defaultStdioDrainTimeout = Duration(milliseconds: 250);
 const _defaultSyncTimeoutMs = 30_000;
+const _diagnosticsKey = 'diagnostics';
+const _dtdCoreServiceLabel = 'DTD';
 const _dtdUriKey = 'dtdUri';
+const _embedFragmentParam = 'embed=1';
+const _errorCountKey = 'errorCount';
 const _errorMessageKey = 'errorMessage';
+const _errorPreviewCountKey = 'errorPreviewCount';
 const _eventKey = 'event';
 const _fileScheme = 'file';
 const _flutterBatExecutable = 'flutter.bat';
 const _flutterExecutable = 'flutter';
+const _functionNameKey = 'functionName';
+const _getRegisteredServicesMethod = 'getRegisteredServices';
 const _getServiceInfoMethod = 'getServiceInfo';
 const _groupKey = 'group';
 const _hasErrorKey = 'hasError';
+const _hasErrorsKey = 'hasErrors';
 const _headlessFlag = '--headless';
 const _httpScheme = 'http';
 const _httpsScheme = 'https';
 const _idKey = 'id';
+const _imageBase64Key = 'imageBase64';
+const _imageDeferredKey = 'imageDeferred';
+const _isGalleryKey = 'isGallery';
+const _kindKey = 'kind';
+const _largeTextVariant = 'large_text';
+const _largeTextScaleFactor = 2.0;
+const _layoutPhase = 'layout';
 const _lenientUtf8Decoder = Utf8Decoder(allowMalformed: true);
 const _listFlag = '--list';
 const _listPreviewsMethod = 'listPreviews';
+const _livePreviewUrlKey = 'livePreviewUrl';
+const _liveSegment = 'live';
 const _machineFlag = '--machine';
 const _maxCollectedLogLines = 500;
+const _maxInlineGalleryImageChars = 650_000;
+const _maxPumpMs = 2_000;
 const _minimumFlutterVersion = 'Flutter >= 3.50';
+const _minRemainingGalleryImageBudget = 8_192;
 const _paramsKey = 'params';
+const _phaseKey = 'phase';
+const _pixelRatioKey = 'pixelRatio';
+const _pngMimeType = 'image/png';
 const _previewScaffoldServicePrefix = 'PreviewScaffold';
 const _previewServiceKey = 'previewService';
 const _previewsKey = 'previews';
 const _projectRootKey = 'projectRoot';
+const _renderedHeightKey = 'renderedHeight';
+const _renderedWidthKey = 'renderedWidth';
+const _rpcErrorKind = 'rpc_error';
+const _scaffoldConnectedEvent = 'Connected';
 const _scaffoldConnectedKey = 'scaffoldConnected';
 const _scaffoldServiceKey = 'scaffoldService';
 const _scaffoldStreamKey = 'scaffoldStream';
+const _severityError = 'error';
+const _severityKey = 'severity';
+const _severityWarning = 'warning';
 const _startSubcommand = 'start';
 const _stoppedKey = 'stopped';
+const _summaryKey = 'summary';
+const _syncPreviewsMethod = 'syncPreviews';
 const _taskkillExecutable = 'taskkill';
 const _taskkillForceFlag = '/F';
 const _taskkillPidFlag = '/PID';
 const _taskkillTreeFlag = '/T';
+const _textScaleFragmentKey = 'textScale';
+const _timeoutMsKey = 'timeoutMs';
 const _toolingDaemonCommand = 'tooling-daemon';
+const _totalCountKey = 'totalCount';
+const _unchangedFromPreviousKey = 'unchangedFromPrevious';
 const _uriKey = 'uri';
 const _urlKey = 'url';
+const _variantKey = 'variant';
+const _variantsKey = 'variants';
 const _webPreviewUriKey = 'webPreviewUri';
 const _widgetPreviewCommand = 'widget-preview';
 const _widgetPreviewDirectoryName = '.widget_preview';
 const _widgetPreviewInitializingEvent = 'widget_preview.initializing';
+const _widgetPreviewScaffoldStreamPrefix = 'WidgetPreviewScaffold';
 const _widgetPreviewServicePrefix = 'widget-preview';
 const _widgetPreviewStartedEvent = 'widget_preview.started';
 const _wsScheme = 'ws';
@@ -100,7 +152,7 @@ final _dtdListWsUriPattern = RegExp(
   multiLine: true,
 );
 
-/// Adds tools for listing and stopping Flutter widget previews.
+/// Adds tools for listing, rendering, and stopping Flutter widget previews.
 base mixin WidgetPreviewSupport
     on
         ToolsSupport,
@@ -119,6 +171,10 @@ base mixin WidgetPreviewSupport
   /// cancellation before a session finishes initializing.
   final _startingAttempts = <String, _StartingHeadlessAttempt>{};
 
+  /// Previous single-preview PNG `(length, hashCode)` signatures keyed by
+  /// root, preview ID, and display overrides to detect unchanged renders.
+  final _previousImageSignatures = <String, (int length, int hash)>{};
+
   bool _isShuttingDown = false;
 
   /// Bridges `@protected` [connectedDtds] for part-file extension methods.
@@ -132,6 +188,11 @@ base mixin WidgetPreviewSupport
   /// testing.
   @visibleForTesting
   bool isWindows = Platform.isWindows;
+
+  /// Maximum total duration to spend sequentially capturing gallery previews
+  /// before deferring remaining thumbnails to the MCP App viewer.
+  @visibleForTesting
+  Duration galleryCaptureTimeout = _defaultGalleryCaptureTimeout;
 
   /// Maximum duration an idle owned headless daemon stays warm before automatic
   /// disposal, or `null` to disable idle reaping.
@@ -166,13 +227,18 @@ base mixin WidgetPreviewSupport
   @override
   FutureOr<InitializeResult> initialize(InitializeRequest request) {
     registerTool(listWidgetPreviewsTool, _listWidgetPreviews);
+    registerTool(renderWidgetPreviewTool, _renderWidgetPreview);
     registerTool(stopWidgetPreviewTool, _stopWidgetPreview);
     return super.initialize(request);
   }
 
   /// All MCP tools exposed by [WidgetPreviewSupport].
   @visibleForTesting
-  static final allTools = <Tool>[listWidgetPreviewsTool, stopWidgetPreviewTool];
+  static final allTools = <Tool>[
+    listWidgetPreviewsTool,
+    renderWidgetPreviewTool,
+    stopWidgetPreviewTool,
+  ];
 
   /// Tool to list `@Preview` and `@MultiPreview` entries in a Flutter project.
   @visibleForTesting
@@ -199,6 +265,85 @@ base mixin WidgetPreviewSupport
           description:
               'Whether to sync on-disk source edits before listing previews. '
               'Defaults to true.',
+        ),
+      },
+      required: [ParameterNames.root],
+      additionalProperties: false,
+    ),
+  )..categories = [.flutter];
+
+  /// Tool to render a Flutter `@Preview` off-screen and capture diagnostics and
+  /// a PNG snapshot, or render all previews in an interactive gallery.
+  @visibleForTesting
+  static final renderWidgetPreviewTool = Tool(
+    name: ToolNames.renderWidgetPreview.name,
+    description:
+        'Renders a Flutter widget preview by ID or unique preview name, or '
+        'renders all previews in the project in an interactive gallery view '
+        'when `previewId` is omitted or set to "*". Returns structured '
+        'build/layout/paint diagnostics and PNG snapshots. Use proactively '
+        'after creating or modifying Flutter widgets or UI to verify layout, '
+        'overflow, and visual appearance without launching a full app.',
+    annotations: ToolAnnotations(
+      title: 'Render widget preview',
+      readOnlyHint: true,
+    ),
+    inputSchema: Schema.object(
+      properties: {
+        ParameterNames.root: rootSchema,
+        ParameterNames.previewId: Schema.string(
+          description:
+              'Optional canonical preview ID (e.g. '
+              '"package:my_app/card.dart::cardPreview" or '
+              '"package:my_app/card.dart::cardPreviews#0"), unique preview '
+              'name, or "*". Omit or pass "*" to render all previews in the '
+              'project in an interactive gallery view.',
+        ),
+        ParameterNames.width: Schema.num(
+          description: 'Optional logical viewport width override.',
+          exclusiveMinimum: 0,
+        ),
+        ParameterNames.height: Schema.num(
+          description: 'Optional logical viewport height override.',
+          exclusiveMinimum: 0,
+        ),
+        ParameterNames.devicePixelRatio: Schema.num(
+          description: 'Optional device pixel ratio override (e.g. 1.0, 2.0).',
+          exclusiveMinimum: 0,
+        ),
+        ParameterNames.brightness: EnumSchema.untitledSingleSelect(
+          description:
+              'Optional theme brightness override ("light" or "dark").',
+          values: [_brightnessLight, _brightnessDark],
+        ),
+        ParameterNames.textScaleFactor: Schema.num(
+          description: 'Optional text scale factor override.',
+          exclusiveMinimum: 0,
+        ),
+        ParameterNames.includeImage: Schema.bool(
+          description:
+              'Whether to include the rendered PNG image in the response. '
+              'Defaults to true.',
+        ),
+        ParameterNames.sync: Schema.bool(
+          description:
+              'Whether to sync and hot-reload on-disk `.dart` edits before '
+              'rendering. Defaults to true.',
+        ),
+        ParameterNames.pumpMs: Schema.int(
+          description:
+              'Optional settle delay in milliseconds (0-2000) before '
+              'capturing, useful for FutureBuilder or animations.',
+          minimum: 0,
+          maximum: _maxPumpMs,
+        ),
+        ParameterNames.variants: Schema.list(
+          description:
+              'Optional appearance/accessibility variants to capture in one '
+              'call ("light", "dark", "large_text").',
+          items: Schema.string(
+            enumValues: [_brightnessLight, _brightnessDark, _largeTextVariant],
+          ),
         ),
       },
       required: [ParameterNames.root],
@@ -425,6 +570,7 @@ base mixin WidgetPreviewSupport
     if (errorResult != null) return errorResult;
 
     final rootKey = _rootCacheKey(normalizedRoot);
+    _previousImageSignatures.removeWhere((k, _) => k.startsWith('$rootKey|'));
     final session = _headlessSessions.remove(rootKey);
     if (session != null) {
       final reportedPid = session.toolPid ?? session.process.pid;
@@ -483,6 +629,7 @@ base mixin WidgetPreviewSupport
   @override
   Future<void> shutdown() async {
     _isShuttingDown = true;
+    _previousImageSignatures.clear();
     final attempts = _startingAttempts.values.toList();
     _startingAttempts.clear();
     _pendingHeadlessSessions.clear();

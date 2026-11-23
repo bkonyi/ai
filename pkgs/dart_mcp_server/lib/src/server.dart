@@ -101,6 +101,11 @@ final class DartMCPServer extends MCPServer
 After completing Dart/Flutter code changes, always execute a hot reload or
 hot restart.
 
+When creating or modifying Flutter widgets or UI, proactively call
+`${ToolNames.listWidgetPreviews}` and `${ToolNames.renderWidgetPreview}` to
+visually inspect rendered PNG snapshots and check for layout, overflow, or
+accessibility diagnostics (no running app or manual DTD connection required).
+
 Tools that interact with a running app require a connection to the Dart
 Tooling Daemon (DTD) first. If you are not connected yet, proactively connect
 using the `${DartToolingDaemonSupport.dtdTool.name}` tool: first call it with

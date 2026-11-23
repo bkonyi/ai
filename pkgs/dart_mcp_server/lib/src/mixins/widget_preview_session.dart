@@ -56,6 +56,60 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
     service: session.previewService,
   );
 
+  /// Invokes [method] on [session]'s preview scaffold DTD service, probing
+  /// whether `previewService` is still alive if the scaffold disappears.
+  Future<DTDResponse> _callScaffoldService(
+    _ResolvedPreviewSession session,
+    String method, {
+    Map<String, Object?>? params,
+  }) async {
+    try {
+      return await _runDtdRpc(
+        session,
+        action: () => session.dtd
+            .call(session.scaffoldService, method, params: params)
+            .timeout(rpcTimeout),
+        isPreviewServiceCall: false,
+        method: method,
+        service: session.scaffoldService,
+      );
+    } on _ServiceDisappearedException catch (e) {
+      await _handleDisappearedScaffold(session, e.cause);
+      rethrow;
+    } on RpcException catch (e) {
+      if (e.code == RpcErrorCodes.kServiceDisappeared ||
+          e.code == RpcErrorCodes.kConnectionFailed) {
+        await _handleDisappearedScaffold(session, e);
+      }
+      rethrow;
+    }
+  }
+
+  /// Distinguishes a transient scaffold reload (when `previewService` is still
+  /// responsive) from a dead headless session that should be evicted.
+  Future<void> _handleDisappearedScaffold(
+    _ResolvedPreviewSession session,
+    RpcException cause,
+  ) async {
+    var previewServiceAlive = false;
+    try {
+      await session.dtd
+          .call(session.previewService, _getServiceInfoMethod)
+          .timeout(rpcTimeout);
+      previewServiceAlive = true;
+    } on Object catch (probeError) {
+      if (_isPreviewServiceOrTransportFailure(probeError, session.dtd)) {
+        await _evictHeadlessIfPresent(session);
+      }
+    }
+    if (previewServiceAlive) {
+      // `previewService` is still alive, so the scaffold is likely
+      // re-registering (e.g., during a hot restart); surface the transient
+      // RPC error without killing the healthy warm process.
+      throw _ServiceDisappearedException(cause, isTransientScaffold: true);
+    }
+  }
+
   /// Evicts [session]'s owned headless process if one is attached.
   Future<void> _evictHeadlessIfPresent(_ResolvedPreviewSession session) async {
     if (session case _ResolvedPreviewSession(
@@ -110,6 +164,125 @@ extension _WidgetPreviewSessionMethods on WidgetPreviewSupport {
       return _findServiceMethodNames(registered, serviceName) != null;
     } on Object {
       return null;
+    }
+  }
+
+  /// Checks whether [session]'s scaffold service has registered
+  /// `capturePreview`, throwing [_UnsupportedFlutterVersionException] when a
+  /// connected scaffold registers other methods without `capturePreview`.
+  Future<bool> _isScaffoldReady(
+    _ResolvedPreviewSession session, {
+    required bool scaffoldConnected,
+  }) async {
+    final registered = await _runDtdRpc(
+      session,
+      action: () => session.dtd.getRegisteredServices().timeout(rpcTimeout),
+      isPreviewServiceCall: false,
+      method: _getRegisteredServicesMethod,
+      service: _dtdCoreServiceLabel,
+    );
+    final scaffoldMethods = _findServiceMethodNames(
+      registered,
+      session.scaffoldService,
+    );
+    if (scaffoldMethods == null) return false;
+    if (scaffoldMethods.contains(_capturePreviewMethod)) return true;
+    if (scaffoldConnected && scaffoldMethods.isNotEmpty) {
+      throw _UnsupportedFlutterVersionException(
+        'Scaffold service "${session.scaffoldService}" is missing required '
+        'DTD method: $_capturePreviewMethod',
+      );
+    }
+    return false;
+  }
+
+  /// Waits until [session]'s web preview scaffold reports `scaffoldConnected`
+  /// and registers `capturePreview`, combining DTD stream notifications with
+  /// bounded polling up to [scaffoldConnectTimeout].
+  Future<void> _ensureScaffoldConnected(_ResolvedPreviewSession session) async {
+    final initialResponse = await _callPreviewService(
+      session,
+      _getServiceInfoMethod,
+    );
+    final initialInfo = _PreviewServiceInfo.fromMap(initialResponse.result);
+    _updateWebPreviewUri(session, initialInfo);
+    if (initialInfo.scaffoldConnected &&
+        await _isScaffoldReady(session, scaffoldConnected: true)) {
+      return;
+    }
+
+    final scaffoldStream =
+        initialInfo.scaffoldStream ??
+        _deriveScaffoldStreamName(session.previewService);
+    var wakeSignal = Completer<void>();
+    final subscriptions = <StreamSubscription<DTDEvent>>[];
+    final subscribedStreams = <String>[];
+
+    Future<void> listenStream(String streamId, String expectedKind) async {
+      subscriptions.add(
+        session.dtd.onEvent(streamId).listen((event) {
+          if (event.kind == expectedKind && !wakeSignal.isCompleted) {
+            wakeSignal.complete();
+          }
+        }),
+      );
+      try {
+        await session.dtd.streamListen(streamId).timeout(rpcTimeout);
+        subscribedStreams.add(streamId);
+      } on RpcException catch (e) {
+        if (e.code != RpcErrorCodes.kStreamAlreadySubscribed) {
+          log(.debug, 'Failed listening to DTD stream $streamId: $e');
+        }
+      }
+    }
+
+    final stopwatch = Stopwatch()..start();
+    try {
+      await listenStream(scaffoldStream, _scaffoldConnectedEvent);
+      await listenStream(
+        CoreDtdServiceConstants.servicesStreamId,
+        CoreDtdServiceConstants.serviceRegisteredKind,
+      );
+
+      while (true) {
+        final response = await _callPreviewService(
+          session,
+          _getServiceInfoMethod,
+        );
+        final info = _PreviewServiceInfo.fromMap(response.result);
+        _updateWebPreviewUri(session, info);
+        if (info.scaffoldConnected &&
+            await _isScaffoldReady(session, scaffoldConnected: true)) {
+          return;
+        }
+        final remaining = scaffoldConnectTimeout - stopwatch.elapsed;
+        if (remaining <= .zero) {
+          throw _ScaffoldConnectTimeoutException(
+            'Timed out after $scaffoldConnectTimeout waiting for widget '
+            'preview scaffold (${session.scaffoldService}) to connect.',
+          );
+        }
+        final waitDuration = remaining < scaffoldPollInterval
+            ? remaining
+            : scaffoldPollInterval;
+        await wakeSignal.future.timeout(waitDuration, onTimeout: () {});
+        if (wakeSignal.isCompleted) wakeSignal = Completer<void>();
+      }
+    } finally {
+      for (final subscription in subscriptions) {
+        try {
+          await subscription.cancel();
+        } on Object {
+          // Ignore cancellation errors during cleanup.
+        }
+      }
+      for (final streamId in subscribedStreams) {
+        try {
+          if (!session.dtd.isClosed) await session.dtd.streamCancel(streamId);
+        } on Object {
+          // Ignore streamCancel errors on closed or disconnecting DTD sockets.
+        }
+      }
     }
   }
 
@@ -512,6 +685,28 @@ List<Uri> _parseDtdListOutput(String output) {
   return uris;
 }
 
+/// Queries `getServiceInfo` on [session] when `webPreviewUri` has not yet been
+/// populated.
+Future<void> _tryPopulateWebPreviewUri(
+  _ResolvedPreviewSession session, {
+  required Duration rpcTimeout,
+}) async {
+  if (session.webPreviewUri != null || session.dtd.isClosed) return;
+  try {
+    final response = await session.dtd
+        .call(session.previewService, _getServiceInfoMethod)
+        .timeout(rpcTimeout);
+    _updateWebPreviewUri(session, _PreviewServiceInfo.fromMap(response.result));
+  } on Object catch (error) {
+    if (error is! RpcException &&
+        error is! TimeoutException &&
+        !_isDtdTransportFailure(error, session.dtd)) {
+      rethrow;
+    }
+    // Best-effort metadata lookup; leave webPreviewUri unset if unavailable.
+  }
+}
+
 /// Returns [raw] if it is a valid `http://` or `https://` URI with an
 /// authority, or `null` otherwise.
 String? _sanitizeWebPreviewUri(Object? raw) {
@@ -522,6 +717,17 @@ String? _sanitizeWebPreviewUri(Object? raw) {
           (parsed.scheme == _httpScheme || parsed.scheme == _httpsScheme)
       ? raw
       : null;
+}
+
+/// Copies `webPreviewUri` from [serviceInfo] onto [session] when available.
+void _updateWebPreviewUri(
+  _ResolvedPreviewSession session,
+  _PreviewServiceInfo serviceInfo,
+) {
+  if (serviceInfo.parseWebPreviewUri() case final uri?) {
+    session.webPreviewUri = uri;
+    session.headlessSession?.webPreviewUri = uri;
+  }
 }
 
 /// Whether [uri] uses `ws://` or `wss://` on `localhost` or a loopback IP
@@ -554,6 +760,11 @@ String _derivePrefixedName(String previewService, String targetPrefix) {
 /// [previewService].
 String _deriveScaffoldServiceName(String previewService) =>
     _derivePrefixedName(previewService, _previewScaffoldServicePrefix);
+
+/// Derives the default `WidgetPreviewScaffold` DTD stream name corresponding to
+/// [previewService].
+String _deriveScaffoldStreamName(String previewService) =>
+    _derivePrefixedName(previewService, _widgetPreviewScaffoldStreamPrefix);
 
 /// Active DTD widget preview connection bound to either an external IDE/CLI
 /// session or an owned [_HeadlessPreviewSession].
@@ -649,7 +860,10 @@ final class _ScaffoldConnectTimeoutException implements Exception {
 /// Wraps an [RpcException] indicating that a DTD preview or scaffold service
 /// unregistered or disappeared mid-call.
 final class _ServiceDisappearedException implements Exception {
-  const _ServiceDisappearedException(this.cause);
+  const _ServiceDisappearedException(
+    this.cause, {
+    this.isTransientScaffold = false,
+  });
 
   /// Underlying JSON-RPC error reported by DTD.
   final RpcException cause;
@@ -657,7 +871,7 @@ final class _ServiceDisappearedException implements Exception {
   /// Whether `previewService` remained alive when `scaffoldService`
   /// disappeared, indicating a transient scaffold reload rather than a dead
   /// daemon.
-  bool get isTransientScaffold => false;
+  final bool isTransientScaffold;
 
   @override
   String toString() => cause.toString();

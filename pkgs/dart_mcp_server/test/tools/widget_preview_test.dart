@@ -27,6 +27,9 @@ const _projectPath = '/project';
 const _otherProjectPath = '/other_project';
 const _cardPreviewId = 'package:my_app/card.dart::cardPreview';
 const _defaultWebPreviewUri = 'http://localhost:54321';
+const _samplePngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWj'
+    'R9awAAAABJRU5ErkJggg==';
 
 void main() {
   group('WidgetPreviewSupport', () {
@@ -127,6 +130,28 @@ void main() {
       ),
     );
 
+    Future<CallToolResult> callRenderPreview({
+      String? brightness,
+      ServerConnection? connection,
+      Map<String, Object?> extra = const {},
+      bool? includeImage,
+      String? previewId,
+      String? root,
+      bool? sync,
+    }) => (connection ?? client).callTool(
+      CallToolRequest(
+        name: ToolNames.renderWidgetPreview.name,
+        arguments: {
+          ParameterNames.root: root ?? projectRoot.uri,
+          ParameterNames.previewId: ?previewId,
+          ParameterNames.brightness: ?brightness,
+          ParameterNames.includeImage: ?includeImage,
+          ParameterNames.sync: ?sync,
+          ...extra,
+        },
+      ),
+    );
+
     Future<CallToolResult> callStopPreview({
       ServerConnection? connection,
       String? root,
@@ -156,6 +181,42 @@ void main() {
     Map<String, Object?> previewListResponse([
       List<Map<String, Object?>> previews = const [],
     ]) => {'type': 'PreviewListResponse', 'previews': previews};
+
+    Map<String, Object?> syncOkResponse({bool reloaded = false}) => {
+      'type': 'SyncPreviewsResponse',
+      'reloaded': reloaded,
+      'fullRestart': false,
+      'compileSuccess': true,
+      'compileError': null,
+      'errorPreviewCount': 0,
+    };
+
+    Map<String, Object?> captureOkResponse({
+      String? brightness,
+      List<Map<String, Object?>> diagnostics = const [],
+      bool hasErrors = false,
+      String? imageBase64 = _samplePngBase64,
+      String? name,
+      double pixelRatio = 1.0,
+      Object? previewId = _cardPreviewId,
+      double renderedHeight = 100.0,
+      double renderedWidth = 200.0,
+      Object? textScaleFactor,
+      bool? unchangedFromPrevious,
+    }) => {
+      'type': 'CapturePreviewResponse',
+      'previewId': previewId,
+      'name': ?name,
+      'renderedWidth': renderedWidth,
+      'renderedHeight': renderedHeight,
+      'pixelRatio': pixelRatio,
+      'brightness': ?brightness,
+      'textScaleFactor': ?textScaleFactor,
+      'imageBase64': imageBase64,
+      'unchangedFromPrevious': ?unchangedFromPrevious,
+      'hasErrors': hasErrors,
+      'diagnostics': diagnostics,
+    };
 
     Future<_FakeDtdBroker> startBroker({
       bool connect = false,
@@ -238,6 +299,10 @@ void main() {
 
     final toolTargets = <(String, Map<String, Object?>)>[
       (ToolNames.listWidgetPreviews.name, const <String, Object?>{}),
+      (
+        ToolNames.renderWidgetPreview.name,
+        const <String, Object?>{'previewId': 'cardPreview'},
+      ),
       (ToolNames.stopWidgetPreview.name, const <String, Object?>{}),
     ];
 
@@ -414,6 +479,273 @@ Found 2 Dart Tooling Daemon instance(s):
       await pumpEventQueue();
       expect(otherDtd.activeConnectionCount, 0);
       expect(matchingDtd.activeConnectionCount, 0);
+    });
+
+    test(
+      'spawns warm headless session, reuses it across calls, and stops cleanly',
+      () async {
+        Map<String, Object?>? syncParams;
+        Map<String, Object?>? captureParams;
+        final headlessDtd = await startBroker(
+          onListPreviews: (_) => previewListResponse([
+            previewItem(
+              _cardPreviewId,
+              name: 'Card',
+              group: 'Default',
+              extra: {'width': 320.0, 'height': 200.0, 'brightness': 'light'},
+            ),
+          ]),
+          onSyncPreviews: (params) {
+            syncParams = params;
+            return syncOkResponse(reloaded: true);
+          },
+          onCapturePreview: (params) {
+            captureParams = params;
+            return captureOkResponse(
+              name: 'Card',
+              renderedWidth: 400.0,
+              renderedHeight: 250.0,
+              pixelRatio: 2.0,
+              imageBase64: 'data:image/png;base64,$_samplePngBase64',
+            );
+          },
+        );
+
+        stubHeadlessSpawn((workingDirectory) {
+          expect(workingDirectory, _projectPath);
+          return _ControllableProcess(pid: 7777)
+            ..emitStdout(initEventLine(7777))
+            ..emitStdout(startedEventLine(dtdUri: headlessDtd.uri));
+        });
+
+        expect(
+          (await callListPreviews(
+            root: 'file://$_projectPath/',
+            fileUri: 'lib/card.dart',
+          )).isError,
+          isNot(true),
+        );
+        expect(processManager.startedCommands, hasLength(1));
+
+        final renderResult = await callRenderPreview(
+          root: 'file://$_projectPath',
+          previewId: _cardPreviewId,
+          brightness: 'dark',
+          extra: {
+            ParameterNames.width: 400,
+            ParameterNames.height: 250,
+            ParameterNames.devicePixelRatio: 2.0,
+            ParameterNames.textScaleFactor: 1.25,
+          },
+        );
+        expect(renderResult.isError, isFalse);
+        expect(processManager.startedCommands, hasLength(1));
+        expect(syncParams, {'timeoutMs': 30000});
+        expect(captureParams, {
+          'previewId': _cardPreviewId,
+          'width': 400.0,
+          'height': 250.0,
+          'pixelRatio': 2.0,
+          'brightness': 'dark',
+          'textScaleFactor': 1.25,
+          'includeImage': true,
+        });
+        expect(renderResult.content, hasLength(2));
+        expect(
+          textOf(renderResult),
+          allOf(
+            contains(_cardPreviewId),
+            contains('400.0x250.0 @ 2.0x'),
+            contains('Status: ok'),
+          ),
+        );
+        final image = renderResult.content[1] as ImageContent;
+        expect(image.mimeType, 'image/png');
+        expect(image.data, _samplePngBase64);
+        expect(renderResult.structuredContent, {
+          'root': 'file://$_projectPath',
+          'previewId': _cardPreviewId,
+          'name': 'Card',
+          'renderedWidth': 400.0,
+          'renderedHeight': 250.0,
+          'pixelRatio': 2.0,
+          'brightness': 'dark',
+          'textScaleFactor': 1.25,
+          'imageBase64': _samplePngBase64,
+          'unchangedFromPrevious': false,
+          'hasErrors': false,
+          'diagnostics': <Map<String, Object?>>[],
+          'webPreviewUri': _defaultWebPreviewUri,
+          'livePreviewUrl':
+              '$_defaultWebPreviewUri/live#embed=1&previewId=package%3Amy_app%2F'
+              'card.dart%3A%3AcardPreview&brightness=dark&width=400&height=250&'
+              'textScale=1.25',
+        });
+
+        final stopResult = await callStopPreview();
+        expect(stopResult.isError, isFalse);
+        expect(stopResult.structuredContent, {'stopped': true, 'pid': 7777});
+        expect(processManager.killedPids, [7777]);
+
+        final secondStop = await callStopPreview();
+        expect(secondStop.isError, isNot(true));
+        expect(secondStop.structuredContent, {'stopped': false});
+      },
+    );
+
+    test('render_widget_preview preserves PNG image while setting '
+        'isError: true on overflow diagnostics', () async {
+      const overflowDiagnostic = <String, Object?>{
+        'phase': 'paint',
+        'kind': 'overflow',
+        'summary': 'A RenderFlex overflowed by 48 pixels on the right.',
+        'overflowPixels': 48.0,
+        'overflowSide': 'right',
+        'overflowAxis': 'horizontal',
+        'targetType': 'RenderFlex',
+      };
+      var syncCalled = false;
+      await startBroker(
+        connect: true,
+        onSyncPreviews: (_) {
+          syncCalled = true;
+          return syncOkResponse();
+        },
+        onCapturePreview: (_) => captureOkResponse(
+          previewId: 'package:my_app/card.dart::overflowPreview',
+          name: 'Overflow Card',
+          renderedWidth: 300.0,
+          renderedHeight: 120.0,
+          hasErrors: true,
+          diagnostics: [overflowDiagnostic],
+        ),
+      );
+
+      final result = await callRenderPreview(
+        previewId: 'overflowPreview',
+        sync: false,
+      );
+      expect(syncCalled, isFalse);
+      expect(result.isError, isTrue);
+      expect(result.content, hasLength(2));
+      expect(
+        textOf(result),
+        allOf(
+          contains('[paint/overflow]'),
+          contains('A RenderFlex overflowed by 48 pixels on the right.'),
+          contains('"overflowPixels":48.0'),
+        ),
+      );
+      expect((result.content[1] as ImageContent).data, _samplePngBase64);
+      expect(result.structuredContent, {
+        'root': projectRoot.uri,
+        'previewId': 'package:my_app/card.dart::overflowPreview',
+        'name': 'Overflow Card',
+        'renderedWidth': 300.0,
+        'renderedHeight': 120.0,
+        'pixelRatio': 1.0,
+        'imageBase64': _samplePngBase64,
+        'unchangedFromPrevious': false,
+        'hasErrors': true,
+        'diagnostics': [overflowDiagnostic],
+        'webPreviewUri': _defaultWebPreviewUri,
+        'livePreviewUrl':
+            '$_defaultWebPreviewUri/live#embed=1&previewId=package%3Amy_app%2F'
+            'card.dart%3A%3AoverflowPreview',
+      });
+    });
+
+    test('render_widget_preview omits image when includeImage is false and '
+        'returns compileError when syncPreviews fails', () async {
+      const compileErrText = 'lib/card.dart:10:5: Error: Expected semicolon.';
+      var compileSuccess = true;
+      var captureCount = 0;
+      await startBroker(
+        connect: true,
+        onSyncPreviews: (_) => {
+          'type': 'SyncPreviewsResponse',
+          'reloaded': false,
+          'fullRestart': false,
+          'compileSuccess': compileSuccess,
+          'compileError': compileSuccess ? null : compileErrText,
+          'errorPreviewCount': compileSuccess ? 0 : 1,
+        },
+        onCapturePreview: (params) {
+          captureCount++;
+          expect(params['includeImage'], isFalse);
+          return captureOkResponse(imageBase64: null);
+        },
+      );
+
+      final noImageResult = await callRenderPreview(
+        previewId: _cardPreviewId,
+        includeImage: false,
+      );
+      expect(noImageResult.isError, isFalse);
+      expect(noImageResult.content.single.isText, isTrue);
+      expect(noImageResult.structuredContent, {
+        'root': projectRoot.uri,
+        'previewId': _cardPreviewId,
+        'renderedWidth': 200.0,
+        'renderedHeight': 100.0,
+        'pixelRatio': 1.0,
+        'hasErrors': false,
+        'diagnostics': <Map<String, Object?>>[],
+        'webPreviewUri': _defaultWebPreviewUri,
+        'livePreviewUrl':
+            '$_defaultWebPreviewUri/live#embed=1&previewId=package%3Amy_app%2F'
+            'card.dart%3A%3AcardPreview',
+      });
+      expect(captureCount, 1);
+
+      compileSuccess = false;
+      final compileFailure = await callRenderPreview(previewId: _cardPreviewId);
+      expect(compileFailure.isError, isTrue);
+      expect(captureCount, 1);
+      expect(textOf(compileFailure), contains(compileErrText));
+      expect(compileFailure.structuredContent, {
+        'root': projectRoot.uri,
+        'previewId': _cardPreviewId,
+        'compileSuccess': false,
+        'compileError': compileErrText,
+        'errorPreviewCount': 1,
+        'hasErrors': true,
+        'diagnostics': [
+          {
+            'phase': 'compile',
+            'kind': 'compile_error',
+            'severity': 'error',
+            'summary': compileErrText,
+          },
+        ],
+        'webPreviewUri': _defaultWebPreviewUri,
+        'livePreviewUrl':
+            '$_defaultWebPreviewUri/live#embed=1&previewId=package%3Amy_app%2F'
+            'card.dart%3A%3AcardPreview',
+      });
+    });
+
+    test('converts DTD RpcException (101 not found / 102 ambiguous) into tool '
+        'error result', () async {
+      await startBroker(
+        connect: true,
+        onSyncPreviews: (_) => syncOkResponse(),
+        onCapturePreview: (params) {
+          final id = params['previewId'] as String;
+          throw id == 'Ambiguous'
+              ? RpcException(102, 'Preview name "Ambiguous" is ambiguous')
+              : RpcException(101, 'Preview "$id" not found');
+        },
+      );
+
+      for (final (id, code, snippet) in [
+        ('Missing', '101', 'Preview "Missing" not found'),
+        ('Ambiguous', '102', 'Preview name "Ambiguous" is ambiguous'),
+      ]) {
+        final res = await callRenderPreview(previewId: id);
+        expect(res.isError, isTrue);
+        expect(textOf(res), allOf(contains(code), contains(snippet)));
+      }
     });
 
     test('cleans up spawned headless processes on shutdown and evicts exited '
@@ -1017,6 +1349,176 @@ Found 2 Dart Tooling Daemon instance(s):
       },
     );
 
+    test('render_widget_preview with sync: false waits for scaffold connection '
+        'and capturePreview registration before capturing', () async {
+      server.scaffoldPollInterval = const Duration(milliseconds: 10);
+      var scaffoldConnected = false;
+      var syncCalled = false;
+      var captureCalledWhileDisconnected = false;
+      final dtdBroker = await startBroker(
+        registerSession: false,
+        previewService: 'widget-preview-cold',
+        scaffoldService: 'PreviewScaffold-cold',
+        spawnPid: 8401,
+      );
+      dtdBroker.registerPreviewSession(
+        previewService: 'widget-preview-cold',
+        scaffoldService: 'PreviewScaffold-cold',
+        scaffoldStream: 'WidgetPreviewScaffold-cold',
+        isScaffoldConnected: () => scaffoldConnected,
+        onSyncPreviews: (_) {
+          syncCalled = true;
+          return syncOkResponse();
+        },
+      );
+
+      final renderFuture = callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      await pumpEventQueue();
+      expect(syncCalled, isFalse);
+
+      scaffoldConnected = true;
+      dtdBroker.postStreamEvent('WidgetPreviewScaffold-cold', 'Connected');
+      await pumpEventQueue();
+
+      dtdBroker.registerServiceMethod(
+        'PreviewScaffold-cold',
+        'capturePreview',
+        (_) {
+          if (!scaffoldConnected) captureCalledWhileDisconnected = true;
+          return captureOkResponse(
+            name: 'Cold Card',
+            renderedWidth: 320.0,
+            renderedHeight: 180.0,
+          );
+        },
+      );
+
+      final renderResult = await renderFuture;
+      expect(syncCalled, isFalse);
+      expect(captureCalledWhileDisconnected, isFalse);
+      expect(renderResult.isError, isFalse);
+      expect((renderResult.content[1] as ImageContent).data, _samplePngBase64);
+
+      scaffoldConnected = false;
+      dtdBroker.unregisterService('PreviewScaffold-cold');
+      server.scaffoldConnectTimeout = const Duration(milliseconds: 35);
+
+      var respawnCount = 0;
+      stubHeadlessSpawn((_) {
+        respawnCount++;
+        return _ControllableProcess(pid: 8401 + respawnCount, exitOnKill: false)
+          ..emitStdout(
+            startedEventLine(
+              dtdUri: dtdBroker.uri,
+              previewService: 'widget-preview-cold',
+              scaffoldService: 'PreviewScaffold-cold',
+            ),
+          );
+      });
+
+      final timeoutResult = await callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      expect(timeoutResult.isError, isTrue);
+      expect(textOf(timeoutResult), contains('Timed out after'));
+      // Warm owned session was evicted and respawned once; failed respawn was
+      // also evicted so no wedged daemon remains cached.
+      expect(processManager.startedCommands, hasLength(2));
+      expect(processManager.killedPids, [8401, 8402]);
+    });
+
+    test('respawns warm owned headless session when scaffold disconnects and '
+        'times out, recovering on healthy replacement', () async {
+      server
+        ..scaffoldPollInterval = const Duration(milliseconds: 10)
+        ..scaffoldConnectTimeout = const Duration(milliseconds: 40);
+      var session1Connected = true;
+      final dtdBroker = await startBroker(
+        registerSession: false,
+        previewService: 'widget-preview-s1',
+        scaffoldService: 'PreviewScaffold-s1',
+      );
+      dtdBroker
+        ..registerPreviewSession(
+          previewService: 'widget-preview-s1',
+          scaffoldService: 'PreviewScaffold-s1',
+          scaffoldStream: 'WidgetPreviewScaffold-s1',
+          isScaffoldConnected: () => session1Connected,
+          onCapturePreview: (_) => captureOkResponse(name: 'Session 1'),
+        )
+        ..registerPreviewSession(
+          previewService: 'widget-preview-s2',
+          scaffoldService: 'PreviewScaffold-s2',
+          scaffoldStream: 'WidgetPreviewScaffold-s2',
+          onCapturePreview: (_) => captureOkResponse(name: 'Session 2'),
+        );
+
+      var spawnIndex = 0;
+      stubHeadlessSpawn((_) {
+        spawnIndex++;
+        return _ControllableProcess(pid: 8450 + spawnIndex, exitOnKill: false)
+          ..emitStdout(
+            startedEventLine(
+              dtdUri: dtdBroker.uri,
+              previewService: 'widget-preview-s$spawnIndex',
+              scaffoldService: 'PreviewScaffold-s$spawnIndex',
+            ),
+          );
+      });
+
+      final initial = await callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      expect(initial.isError, isFalse);
+      expect(processManager.startedCommands, hasLength(1));
+
+      // Simulate headless Chrome hanging/disappearing while DTD stays alive.
+      session1Connected = false;
+      dtdBroker.unregisterService('PreviewScaffold-s1');
+
+      final recovered = await callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      expect(recovered.isError, isFalse);
+      expect(textOf(recovered), contains('Session 2'));
+      expect(processManager.startedCommands, hasLength(2));
+      expect(processManager.killedPids, [8451]);
+    });
+
+    test('keeps cold-start headless daemon warm on scaffold connect timeout '
+        'so subsequent retries do not loop cold starts', () async {
+      server
+        ..scaffoldPollInterval = const Duration(milliseconds: 10)
+        ..scaffoldConnectTimeout = const Duration(milliseconds: 35);
+      final dtdBroker = await startBroker(
+        registerSession: false,
+        previewService: 'widget-preview-slow-cold',
+        scaffoldService: 'PreviewScaffold-slow-cold',
+        spawnPid: 8440,
+      );
+      dtdBroker.registerPreviewSession(
+        previewService: 'widget-preview-slow-cold',
+        scaffoldService: 'PreviewScaffold-slow-cold',
+        scaffoldStream: 'WidgetPreviewScaffold-slow-cold',
+        isScaffoldConnected: () => false,
+      );
+
+      final timeoutResult = await callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      expect(timeoutResult.isError, isTrue);
+      expect(textOf(timeoutResult), contains('Timed out after'));
+      expect(processManager.startedCommands, hasLength(1));
+      expect(processManager.killedPids, isEmpty);
+    });
+
     test('reaps idle warm headless sessions after headlessIdleTimeout while '
         'keeping sessions alive during in-flight operations', () async {
       server.headlessIdleTimeout = const Duration(milliseconds: 60);
@@ -1030,11 +1532,9 @@ Found 2 Dart Tooling Daemon instance(s):
         dtdBroker.registerPreviewSession(
           previewService: 'widget-preview-idle-$i',
           scaffoldService: 'PreviewScaffold-idle-$i',
-          onListPreviews: (_) async {
+          onCapturePreview: (_) async {
             await slowCaptureCompleter.future;
-            return previewListResponse([
-              previewItem(_cardPreviewId, name: 'Idle $i'),
-            ]);
+            return captureOkResponse(name: 'Idle $i');
           },
         );
       }
@@ -1054,13 +1554,16 @@ Found 2 Dart Tooling Daemon instance(s):
 
       // First call starts session 1; hold an in-flight call longer than the
       // idle timeout to confirm active operations pause idle reaping.
-      final slowCall = callListPreviews(sync: false);
+      final slowCall = callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(processManager.killedPids, isEmpty);
 
       slowCaptureCompleter.complete();
       final firstResult = await slowCall;
-      expect(firstResult.isError, isNot(true));
+      expect(firstResult.isError, isFalse);
       expect(processManager.killedPids, isEmpty);
 
       // Once idle past headlessIdleTimeout, session 1 is reaped automatically.
@@ -1072,8 +1575,11 @@ Found 2 Dart Tooling Daemon instance(s):
       expect(processManager.killedPids, [8481]);
 
       // Subsequent tool call transparently cold-starts session 2.
-      final secondResult = await callListPreviews(sync: false);
-      expect(secondResult.isError, isNot(true));
+      final secondResult = await callRenderPreview(
+        previewId: _cardPreviewId,
+        sync: false,
+      );
+      expect(secondResult.isError, isFalse);
       expect(textOf(secondResult), contains('Idle 2'));
       expect(processManager.startedCommands, hasLength(2));
     });
@@ -1118,25 +1624,25 @@ Found 2 Dart Tooling Daemon instance(s):
         expect(headlessDtd.activeConnectionCount, 0);
         expect(processManager.killedPids, [8601, 8602]);
 
-        var listCallsOnSession3 = 0;
         headlessDtd.registerPreviewSession(
           previewService: 'widget-preview-s3',
           scaffoldService: 'PreviewScaffold-s3',
-          onListPreviews: (_) async {
-            listCallsOnSession3++;
-            if (listCallsOnSession3 > 1) {
-              await headlessDtd.disconnectClients();
-            }
-            return previewListResponse([
-              previewItem(_cardPreviewId, name: 'Session 3'),
-            ]);
+          onListPreviews: (_) => previewListResponse([
+            previewItem(_cardPreviewId, name: 'Session 3'),
+          ]),
+          onCapturePreview: (_) async {
+            await headlessDtd.disconnectClients();
+            return captureOkResponse();
           },
         );
 
         expect((await callListPreviews()).isError, isNot(true));
         expect(processManager.startedCommands, hasLength(3));
 
-        final transportFailed = await callListPreviews(sync: false);
+        final transportFailed = await callRenderPreview(
+          previewId: _cardPreviewId,
+          sync: false,
+        );
         expect(transportFailed.isError, isTrue);
         await pumpEventQueue();
         expect(processManager.killedPids, [8601, 8602, 8603, 8604]);
@@ -1148,6 +1654,496 @@ Found 2 Dart Tooling Daemon instance(s):
         );
         expect((await callListPreviews()).isError, isNot(true));
         expect(processManager.startedCommands, hasLength(5));
+      },
+    );
+
+    test(
+      'round-trips structuredContent root back into list_widget_previews and '
+      'render_widget_preview including symlinked roots',
+      () async {
+        const realPath = '/private/var/folders/mcp_app_rt';
+        const symlinkPath = '/var/folders/mcp_app_rt';
+        fileSystem
+          ..directory(realPath).createSync(recursive: true)
+          ..directory('/var/folders').createSync(recursive: true)
+          ..link(symlinkPath).createSync(realPath);
+        final symlinkRoot = testHarness.rootForPath(symlinkPath);
+        testHarness.mcpClient.addRoot(symlinkRoot);
+
+        await startBroker(
+          connect: true,
+          projectRoot: realPath,
+          onListPreviews: (_) =>
+              previewListResponse([previewItem(_cardPreviewId, name: 'Card')]),
+          onSyncPreviews: (_) => syncOkResponse(),
+          onCapturePreview: (params) => captureOkResponse(
+            name: 'Card',
+            renderedWidth: 320.0,
+            renderedHeight: 240.0,
+            brightness: (params['brightness'] as String?) ?? 'light',
+          ),
+        );
+
+        final initialResult = await callRenderPreview(
+          root: symlinkRoot.uri,
+          previewId: _cardPreviewId,
+        );
+        expect(initialResult.isError, isFalse);
+        final roundTripRoot =
+            initialResult.structuredContent![ParameterNames.root] as String;
+        expect(roundTripRoot, symlinkRoot.uri);
+
+        final listResult = await callListPreviews(
+          root: roundTripRoot,
+          sync: false,
+        );
+        expect(listResult.isError, isNot(true));
+        expect(textOf(listResult), contains('cardPreview'));
+
+        final rerenderResult = await callRenderPreview(
+          root: roundTripRoot,
+          previewId: _cardPreviewId,
+          brightness: 'dark',
+          sync: false,
+        );
+        expect(rerenderResult.isError, isFalse);
+        expect(rerenderResult.structuredContent!['brightness'], 'dark');
+        expect(
+          rerenderResult.structuredContent![ParameterNames.root],
+          symlinkRoot.uri,
+        );
+      },
+    );
+
+    test('render_widget_preview succeeds if DTD closes mid-getServiceInfo '
+        'metadata lookup', () async {
+      final dtdBroker = await startBroker(
+        connect: true,
+        previewService: 'widget-preview-meta-disconnect',
+        scaffoldService: 'PreviewScaffold-meta-disconnect',
+        onSyncPreviews: (_) => syncOkResponse(),
+        onCapturePreview: (_) =>
+            captureOkResponse(name: 'Card', unchangedFromPrevious: false),
+      );
+      var serviceInfoCalls = 0;
+      dtdBroker.registerServiceMethod(
+        'widget-preview-meta-disconnect',
+        'getServiceInfo',
+        (_) async {
+          if (++serviceInfoCalls == 1) {
+            return {
+              'type': 'PreviewServiceInfo',
+              'dtdUri': dtdBroker.uri.toString(),
+              'projectRoot': _projectPath,
+              'previewService': 'widget-preview-meta-disconnect',
+              'scaffoldService': 'PreviewScaffold-meta-disconnect',
+              'scaffoldStream': 'WidgetPreviewScaffold',
+              'webPreviewUri': null,
+              'scaffoldConnected': true,
+            };
+          }
+          await dtdBroker.disconnectClients();
+          return <String, Object?>{};
+        },
+      );
+
+      final result = await callRenderPreview(previewId: _cardPreviewId);
+      expect(serviceInfoCalls, 2);
+      expect(result.isError, isFalse);
+      expect(result.content[1].isImage, isTrue);
+      expect(result.structuredContent!['imageBase64'], _samplePngBase64);
+      expect(result.structuredContent, isNot(contains('webPreviewUri')));
+    });
+
+    test(
+      'render_widget_preview gallery mode renders all previews when previewId '
+      'is omitted, blank, or "*" and handles empty or compile-error workspaces',
+      () async {
+        var syncCalls = 0;
+        final listParamsLog = <Map<String, Object?>>[];
+        final capturedIds = <String>[];
+        var compileSuccess = true;
+        var currentPreviews = <Map<String, Object?>>[
+          previewItem(
+            'package:my_app/cards.dart::primaryCard',
+            name: 'Primary Card',
+            group: 'Cards',
+            extra: {'width': 320.0, 'height': 180.0, 'brightness': 'light'},
+          ),
+          previewItem(
+            'package:my_app/badges.dart::statusBadge',
+            name: 'Status Badge',
+            group: 'Badges',
+            extra: {'width': 160.0, 'height': 48.0, 'brightness': 'light'},
+          ),
+        ];
+
+        final dtdBroker = await startBroker(
+          connect: true,
+          previewService: 'widget-preview-gallery',
+          scaffoldService: 'PreviewScaffold-gallery',
+          onSyncPreviews: (_) {
+            syncCalls++;
+            return {
+              'type': 'SyncPreviewsResponse',
+              'compileSuccess': compileSuccess,
+              'compileError': compileSuccess
+                  ? null
+                  : 'lib/cards.dart:4:1: Error: Unexpected token.',
+              'errorPreviewCount': compileSuccess ? 0 : 2,
+            };
+          },
+          onListPreviews: (params) {
+            listParamsLog.add(params);
+            return previewListResponse(currentPreviews);
+          },
+          onCapturePreview: (params) {
+            final id = params['previewId'] as String;
+            capturedIds.add(id);
+            return captureOkResponse(
+              previewId: id,
+              name: id.endsWith('primaryCard')
+                  ? 'Primary Card'
+                  : 'Status Badge',
+              renderedWidth: (params['width'] as num?)?.toDouble() ?? 320.0,
+              renderedHeight: (params['height'] as num?)?.toDouble() ?? 180.0,
+              pixelRatio: (params['pixelRatio'] as num?)?.toDouble() ?? 1.0,
+              brightness: (params['brightness'] as String?) ?? 'light',
+              textScaleFactor:
+                  (params['textScaleFactor'] as num?)?.toDouble() ?? 1.0,
+              imageBase64: 'data:image/png;base64,$_samplePngBase64',
+            );
+          },
+        );
+
+        for (final previewIdArg in <String?>[null, '   ', '*']) {
+          capturedIds.clear();
+          final result = await callRenderPreview(
+            previewId: previewIdArg,
+            brightness: 'dark',
+            extra: {
+              ParameterNames.width: 375,
+              ParameterNames.height: 220,
+              ParameterNames.devicePixelRatio: 2.0,
+              ParameterNames.textScaleFactor: 1.3,
+            },
+          );
+          expect(result.isError, isFalse);
+          expect(result.content, hasLength(1));
+          expect(
+            textOf(result),
+            contains('Rendered 2 widget previews (2 clean, 0 with errors):'),
+          );
+          expect(capturedIds, [
+            'package:my_app/cards.dart::primaryCard',
+            'package:my_app/badges.dart::statusBadge',
+          ]);
+
+          final sc = result.structuredContent!;
+          expect(sc, {
+            ...sc,
+            'root': projectRoot.uri,
+            'previewId': '*',
+            'isGallery': true,
+            'totalCount': 2,
+            'errorCount': 0,
+            'width': 375.0,
+            'height': 220.0,
+            'pixelRatio': 2.0,
+            'brightness': 'dark',
+            'textScaleFactor': 1.3,
+            'hasErrors': false,
+            'webPreviewUri': _defaultWebPreviewUri,
+          });
+          final galleryPreviews = sc['previews'] as List<Object?>;
+          expect(galleryPreviews, hasLength(2));
+          final firstItem = galleryPreviews.first as Map<String, Object?>;
+          expect(
+            firstItem['previewId'],
+            'package:my_app/cards.dart::primaryCard',
+          );
+          expect(firstItem['group'], 'Cards');
+          expect(firstItem['imageBase64'], _samplePngBase64);
+          expect(firstItem, isNot(contains('imageDeferred')));
+        }
+        expect(syncCalls, 3);
+        expect(listParamsLog, everyElement({'sync': false}));
+
+        currentPreviews = const <Map<String, Object?>>[];
+        dtdBroker.unregisterService('PreviewScaffold-gallery');
+        final emptyResult = await callRenderPreview();
+        expect(emptyResult.isError, isFalse);
+        expect(emptyResult.structuredContent, {
+          ...emptyResult.structuredContent!,
+          'isGallery': true,
+          'previewId': '*',
+          'totalCount': 0,
+          'previews': <Object?>[],
+        });
+
+        compileSuccess = false;
+        final compileErrResult = await callRenderPreview(brightness: 'light');
+        expect(compileErrResult.isError, isTrue);
+        expect(compileErrResult.structuredContent!['previewId'], '*');
+        expect(compileErrResult.structuredContent!['isGallery'], isTrue);
+        expect(compileErrResult.structuredContent!['compileSuccess'], isFalse);
+        expect(
+          compileErrResult.structuredContent!['compileError'],
+          contains('Unexpected token'),
+        );
+      },
+    );
+
+    test('render_widget_preview gallery mode aggregates mixed healthy, '
+        'compile-error, overflow, and RPC-failing previews', () async {
+      final capturedIds = <String>[];
+      await startBroker(
+        connect: true,
+        onSyncPreviews: (_) => syncOkResponse(),
+        onListPreviews: (_) => previewListResponse([
+          previewItem(
+            'package:my_app/a.dart::healthyPreview',
+            name: 'Healthy',
+            group: 'Core',
+          ),
+          previewItem(
+            'package:my_app/b.dart::compileBrokenPreview',
+            name: 'Compile Broken',
+            group: 'Core',
+            hasError: true,
+            errorMessage: 'Preview argument must be a public constant.',
+          ),
+          previewItem(
+            'package:my_app/c.dart::overflowPreview',
+            name: 'Overflowing',
+            group: 'Edge',
+          ),
+          previewItem(
+            'package:my_app/d.dart::rpcBrokenPreview',
+            name: 'RPC Broken',
+            group: 'Edge',
+          ),
+        ]),
+        onCapturePreview: (params) {
+          final id = params['previewId'] as String;
+          capturedIds.add(id);
+          if (id.endsWith('rpcBrokenPreview')) {
+            throw RpcException(101, 'Preview "$id" disappeared mid-render.');
+          }
+          final isOverflow = id.endsWith('overflowPreview');
+          return captureOkResponse(
+            previewId: id,
+            name: isOverflow ? 'Overflowing' : 'Healthy',
+            renderedWidth: 300.0,
+            renderedHeight: 150.0,
+            hasErrors: isOverflow,
+            diagnostics: isOverflow
+                ? [
+                    {
+                      'phase': 'paint',
+                      'kind': 'overflow',
+                      'summary': 'A RenderFlex overflowed by 24 pixels.',
+                      'overflowPixels': 24.0,
+                    },
+                  ]
+                : const [],
+          );
+        },
+      );
+
+      final result = await callRenderPreview(previewId: '*');
+      expect(result.isError, isTrue);
+      expect(capturedIds, [
+        'package:my_app/a.dart::healthyPreview',
+        'package:my_app/c.dart::overflowPreview',
+        'package:my_app/d.dart::rpcBrokenPreview',
+      ]);
+      expect(
+        textOf(result),
+        contains('Rendered 4 widget previews (1 clean, 3 with errors):'),
+      );
+
+      final sc = result.structuredContent!;
+      expect(sc, {
+        ...sc,
+        'isGallery': true,
+        'totalCount': 4,
+        'errorCount': 3,
+        'hasErrors': true,
+      });
+
+      final items = (sc['previews'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(items[0]['hasErrors'], isFalse);
+      expect(items[0]['imageBase64'], _samplePngBase64);
+
+      expect(items[1]['hasError'], isTrue);
+      expect(items[1]['hasErrors'], isTrue);
+      expect(
+        items[1]['errorMessage'],
+        'Preview argument must be a public constant.',
+      );
+      expect(items[1], isNot(contains('imageBase64')));
+
+      expect(items[2]['hasErrors'], isTrue);
+      expect(items[2]['imageBase64'], _samplePngBase64);
+      expect((items[2]['diagnostics'] as List<Object?>).single, {
+        'phase': 'paint',
+        'kind': 'overflow',
+        'summary': 'A RenderFlex overflowed by 24 pixels.',
+        'overflowPixels': 24.0,
+      });
+
+      expect(items[3]['hasErrors'], isTrue);
+      expect(items[3], isNot(contains('imageBase64')));
+      final rpcDiag =
+          (items[3]['diagnostics'] as List<Object?>).single
+              as Map<String, Object?>;
+      expect(rpcDiag['kind'], 'rpc_error');
+      expect(rpcDiag['summary'], contains('RPC error (101)'));
+    });
+
+    test(
+      'render_widget_preview gallery mode stops requesting PNGs once 650000 '
+      'inline base64 budget is exhausted and bounds total capture duration',
+      () async {
+        final chunk400k = 'A' * 400_000;
+        final chunk300k = 'B' * 300_000;
+        final receivedIncludeImage = <String, bool?>{};
+
+        await startBroker(
+          connect: true,
+          onSyncPreviews: (_) => syncOkResponse(),
+          onListPreviews: (_) => previewListResponse([
+            previewItem('package:my_app/p.dart::p1', name: 'P1'),
+            previewItem('package:my_app/p.dart::p2', name: 'P2'),
+            previewItem('package:my_app/p.dart::p3', name: 'P3'),
+            previewItem('package:my_app/p.dart::p4BuildErr', name: 'P4'),
+          ]),
+          onCapturePreview: (params) {
+            final id = params['previewId'] as String;
+            final includeImg = params['includeImage'] as bool?;
+            receivedIncludeImage[id] = includeImg;
+            if (id.endsWith('p4BuildErr')) {
+              return captureOkResponse(
+                previewId: id,
+                renderedWidth: 375.0,
+                renderedHeight: 240.0,
+                pixelRatio: 2.0,
+                imageBase64: null,
+                hasErrors: true,
+                diagnostics: [
+                  {
+                    'phase': 'build',
+                    'kind': 'exception',
+                    'summary': 'Null check operator used on a null value',
+                  },
+                ],
+              );
+            }
+            final payload = switch (id) {
+              'package:my_app/p.dart::p1' => 'data:image/png;base64,$chunk400k',
+              'package:my_app/p.dart::p2' => chunk300k,
+              _ => 'SHOULD_NOT_BE_REQUESTED',
+            };
+            return captureOkResponse(
+              previewId: id,
+              renderedWidth: 375.0,
+              renderedHeight: 240.0,
+              pixelRatio: 2.0,
+              imageBase64: includeImg == true ? payload : null,
+            );
+          },
+        );
+
+        final result = await callRenderPreview();
+        expect(result.isError, isTrue);
+        expect(receivedIncludeImage, {
+          'package:my_app/p.dart::p1': true,
+          'package:my_app/p.dart::p2': true,
+          'package:my_app/p.dart::p3': false,
+          'package:my_app/p.dart::p4BuildErr': false,
+        });
+        expect(textOf(result), contains('2 thumbnail(s) deferred to viewer'));
+
+        final items = (result.structuredContent!['previews'] as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(items[0]['imageBase64'], chunk400k);
+        expect(items[0], isNot(contains('imageDeferred')));
+        for (final deferred in [items[1], items[2]]) {
+          expect(deferred, isNot(contains('imageBase64')));
+          expect(deferred['imageDeferred'], isTrue);
+          expect(deferred['renderedWidth'], 375.0);
+          expect(deferred['renderedHeight'], 240.0);
+        }
+        expect(items[3]['hasErrors'], isTrue);
+        expect(items[3], isNot(contains('imageDeferred')));
+        expect(jsonEncode(result).length, lessThan(1024 * 1024));
+
+        receivedIncludeImage.clear();
+        server.galleryCaptureTimeout = Duration.zero;
+        final deadlineResult = await callRenderPreview();
+        expect(receivedIncludeImage, isEmpty);
+        expect(deadlineResult.isError, isFalse);
+        expect(
+          textOf(deadlineResult),
+          allOf(
+            contains('0 clean, 0 with errors, 4 skipped'),
+            contains(
+              'not captured (gallery time budget exceeded; '
+              'render individually)',
+            ),
+          ),
+        );
+        final deadlineItems =
+            (deadlineResult.structuredContent!['previews'] as List<Object?>)
+                .cast<Map<String, Object?>>();
+        expect(deadlineItems, hasLength(4));
+        expect(
+          deadlineItems.every(
+            (item) =>
+                item['captureSkipped'] == true && item['imageDeferred'] == true,
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'fails fast with Requires Flutter >= 3.50 when active DTD widget-preview '
+      'service lacks getServiceInfo or capturePreview (-32601)',
+      () async {
+        fileSystem.directory('$_projectPath/.widget_preview').createSync();
+        final legacyDtd = await startBroker(registerSession: false);
+        legacyDtd.registerServiceMethod(
+          'widget-preview-legacy',
+          'legacyOnlyMethod',
+          (_) => <String, Object?>{'type': 'Success'},
+        );
+        await connectDtd(legacyDtd.uri);
+
+        final legacyResult = await callListPreviews();
+        expect(legacyResult.isError, isTrue);
+        expect(textOf(legacyResult), contains('Requires Flutter >= 3.50'));
+        expect(processManager.startedCommands, isEmpty);
+
+        final partialDtd = await startBroker(
+          onSyncPreviews: (_) => syncOkResponse(),
+          onCapturePreview: (_) =>
+              throw RpcException.methodNotFound('capturePreview'),
+        );
+        stubDtdList('WS URI: ${partialDtd.uri}\n');
+        await legacyDtd.close();
+
+        final captureUnsupported = await callRenderPreview(
+          previewId: _cardPreviewId,
+        );
+        expect(captureUnsupported.isError, isTrue);
+        expect(
+          textOf(captureUnsupported),
+          contains('Requires Flutter >= 3.50'),
+        );
+        expect(processManager.startedCommands, isEmpty);
       },
     );
 
@@ -1183,6 +2179,328 @@ Found 2 Dart Tooling Daemon instance(s):
         expect(processManager.killedPids, contains(9102));
       },
     );
+
+    test('auto-recovers warm ownsProcess session on kServiceDisappeared and '
+        'TimeoutException, and never kills external sessions', () async {
+      final headlessDtd = await startBroker(
+        previewService: 'widget-preview-warm1',
+        scaffoldService: 'PreviewScaffold-warm1',
+        onListPreviews: (_) => previewListResponse(),
+      );
+
+      var spawnCount = 0;
+      stubHeadlessSpawn((_) {
+        spawnCount++;
+        return _ControllableProcess(pid: 9200 + spawnCount, exitOnKill: false)
+          ..emitStdout(
+            startedEventLine(
+              dtdUri: headlessDtd.uri,
+              appUrl: 'http://localhost:55555',
+              url: null,
+              projectRoot: null,
+              previewService: 'widget-preview-warm$spawnCount',
+              scaffoldService: 'PreviewScaffold-warm$spawnCount',
+            ),
+          );
+      });
+
+      expect((await callListPreviews()).isError, isNot(true));
+      expect(processManager.startedCommands, hasLength(1));
+
+      headlessDtd
+        ..unregisterService('widget-preview-warm1')
+        ..registerPreviewSession(
+          previewService: 'widget-preview-warm2',
+          scaffoldService: 'PreviewScaffold-warm2',
+          projectRoot: _projectPath,
+          onSyncPreviews: (_) => syncOkResponse(),
+          onCapturePreview: (_) =>
+              captureOkResponse(unchangedFromPrevious: false),
+        );
+
+      final recovered = await callRenderPreview(
+        previewId: _cardPreviewId,
+        brightness: 'dark',
+      );
+      expect(recovered.isError, isNot(true));
+      expect(processManager.killedPids, [9201]);
+      expect(processManager.startedCommands, hasLength(2));
+      expect(
+        recovered.structuredContent!['livePreviewUrl'],
+        'http://localhost:55555/live#embed=1&previewId=package%3Amy_app%2F'
+        'card.dart%3A%3AcardPreview&brightness=dark',
+      );
+
+      server.rpcTimeout = const Duration(milliseconds: 25);
+      headlessDtd
+        ..registerPreviewSession(
+          previewService: 'widget-preview-warm2',
+          scaffoldService: 'PreviewScaffold-warm2',
+          onListPreviews: (_) => Future<Map<String, Object?>>.delayed(
+            const Duration(milliseconds: 250),
+            previewListResponse,
+          ),
+        )
+        ..registerPreviewSession(
+          previewService: 'widget-preview-warm3',
+          scaffoldService: 'PreviewScaffold-warm3',
+          onListPreviews: (_) =>
+              previewListResponse([previewItem(_cardPreviewId, name: 'Fast')]),
+        );
+
+      expect((await callListPreviews()).isError, isNot(true));
+      expect(processManager.killedPids, [9201, 9202]);
+      expect(processManager.startedCommands, hasLength(3));
+
+      await callStopPreview();
+      final killedBeforeExternal = processManager.killedPids.length;
+      await startBroker(
+        connect: true,
+        onListPreviews: (_) => Future<Map<String, Object?>>.delayed(
+          const Duration(milliseconds: 250),
+          previewListResponse,
+        ),
+      );
+
+      final externalFailed = await callListPreviews();
+      expect(externalFailed.isError, isTrue);
+      expect(
+        textOf(externalFailed),
+        contains('Reload or restart the Widget Previewer'),
+      );
+      expect(processManager.killedPids, hasLength(killedBeforeExternal));
+    });
+
+    test('preserves healthy warm process when scaffold disappears transiently '
+        'while previewService stays alive', () async {
+      var captureAttempt = 0;
+      late final _FakeDtdBroker headlessDtd;
+      headlessDtd = await startBroker(
+        onSyncPreviews: (_) => syncOkResponse(),
+        onCapturePreview: (_) {
+          if (++captureAttempt == 1) {
+            throw RpcErrorCodes.buildRpcException(
+              RpcErrorCodes.kServiceDisappeared,
+            );
+          }
+          headlessDtd.unregisterService('PreviewScaffold');
+          throw RpcException.methodNotFound('PreviewScaffold.capturePreview');
+        },
+        spawnPid: 9301,
+        spawnExitOnKill: false,
+      );
+
+      final result = await callRenderPreview(previewId: _cardPreviewId);
+      expect(result.isError, isTrue);
+      expect(textOf(result), contains('${RpcErrorCodes.kServiceDisappeared}'));
+      expect(processManager.startedCommands, hasLength(1));
+      expect(processManager.killedPids, isEmpty);
+
+      final unregisteredResult = await callRenderPreview(
+        previewId: _cardPreviewId,
+      );
+      expect(unregisteredResult.isError, isTrue);
+      expect(
+        textOf(unregisteredResult),
+        allOf(
+          contains('${RpcErrorCodes.kMethodNotFound}'),
+          isNot(contains('Requires Flutter >= 3.50')),
+        ),
+      );
+      expect(processManager.startedCommands, hasLength(1));
+      expect(processManager.killedPids, isEmpty);
+    });
+
+    test('recovers single-preview and gallery renders when warm ownsProcess '
+        'session crashes mid-capture', () async {
+      late final _FakeDtdBroker firstDtd;
+      firstDtd = await startBroker(
+        onSyncPreviews: (_) => syncOkResponse(),
+        onCapturePreview: (_) async {
+          await firstDtd.disconnectClients();
+          return <String, Object?>{};
+        },
+      );
+      final secondDtd = await startBroker(
+        onSyncPreviews: (_) => syncOkResponse(),
+        onListPreviews: (_) => previewListResponse([
+          previewItem(_cardPreviewId, name: 'Recovered Card'),
+        ]),
+        onCapturePreview: (_) => captureOkResponse(
+          name: 'Recovered Card',
+          unchangedFromPrevious: false,
+        ),
+      );
+      final thirdDtd = await startBroker(
+        onSyncPreviews: (_) => syncOkResponse(),
+        onListPreviews: (_) => previewListResponse([
+          previewItem(_cardPreviewId, name: 'Gallery Recovered'),
+        ]),
+        onCapturePreview: (_) => captureOkResponse(
+          name: 'Gallery Recovered',
+          unchangedFromPrevious: false,
+        ),
+      );
+
+      final dtds = [firstDtd, secondDtd, thirdDtd];
+      var spawnCount = 0;
+      stubHeadlessSpawn((_) {
+        spawnCount++;
+        return _ControllableProcess(
+          pid: 9400 + spawnCount,
+          exitOnKill: false,
+        )..emitStdout(
+          startedEventLine(dtdUri: dtds[spawnCount - 1].uri, projectRoot: null),
+        );
+      });
+
+      final singleRecovered = await callRenderPreview(
+        previewId: _cardPreviewId,
+      );
+      expect(singleRecovered.isError, isFalse);
+      expect(processManager.killedPids, [9401]);
+      expect(processManager.startedCommands, hasLength(2));
+
+      secondDtd.registerPreviewSession(
+        onSyncPreviews: (_) => syncOkResponse(),
+        onListPreviews: (_) => previewListResponse([
+          previewItem(_cardPreviewId, name: 'Recovered Card'),
+        ]),
+        onCapturePreview: (_) async {
+          await secondDtd.disconnectClients();
+          return <String, Object?>{};
+        },
+      );
+
+      final galleryRecovered = await callRenderPreview(previewId: '*');
+      expect(galleryRecovered.isError, isFalse);
+      expect(processManager.killedPids, [9401, 9402]);
+      expect(processManager.startedCommands, hasLength(3));
+      expect(
+        galleryRecovered.structuredContent!['previews'] as List<Object?>,
+        hasLength(1),
+      );
+    });
+
+    test('normalizes livePreviewUrl with /live for root, subpath, and '
+        'idempotent /live webPreviewUri values', () async {
+      var currentWebPreviewUri = 'http://localhost:36967';
+      final dtdBroker = await startBroker(
+        connect: true,
+        registerSession: false,
+      );
+      dtdBroker.registerPreviewSession(
+        webPreviewUriGetter: () => currentWebPreviewUri,
+        onSyncPreviews: (_) => syncOkResponse(),
+        onCapturePreview: (_) => captureOkResponse(),
+      );
+
+      for (final (webPreviewUri, expectedBase) in [
+        ('http://localhost:36967', 'http://localhost:36967/live'),
+        ('http://localhost:36967/', 'http://localhost:36967/live'),
+        ('http://localhost:36967/subapp', 'http://localhost:36967/subapp/live'),
+        (
+          'http://localhost:36967/subapp/?foo=1#ignored',
+          'http://localhost:36967/subapp/live',
+        ),
+        ('http://localhost:36967/live', 'http://localhost:36967/live'),
+        ('http://localhost:36967/live/', 'http://localhost:36967/live/'),
+      ]) {
+        currentWebPreviewUri = webPreviewUri;
+        final result = await callRenderPreview(previewId: _cardPreviewId);
+        expect(result.isError, isFalse, reason: webPreviewUri);
+        expect(
+          result.structuredContent!['livePreviewUrl'],
+          '$expectedBase#embed=1&previewId='
+          'package%3Amy_app%2Fcard.dart%3A%3AcardPreview',
+          reason: webPreviewUri,
+        );
+      }
+    });
+
+    test('resolves Pub Workspace member roots to approved enclosing workspace '
+        'root and shares one headless session', () async {
+      const wsPath = '/ws';
+      const pkgAPath = '$wsPath/packages/pkg_a';
+      const pkgBPath = '$wsPath/packages/pkg_b';
+      const nestedSubPkgPath = '$pkgBPath/sub_pkg';
+      for (final (path, content) in [
+        (
+          '$wsPath/pubspec.yaml',
+          'name: my_workspace\nenvironment:\n  sdk: ^3.12.0\n'
+              'workspace:\n  - packages/*\n',
+        ),
+        ('$pkgAPath/pubspec.yaml', 'name: pkg_a\nresolution: workspace\n'),
+        ('$pkgAPath/lib/a.dart', '// preview a\n'),
+        (
+          '$pkgBPath/pubspec.yaml',
+          'name: pkg_b\nresolution: workspace\nworkspace:\n  - sub_pkg\n',
+        ),
+        (
+          '$nestedSubPkgPath/pubspec.yaml',
+          'name: sub_pkg\nresolution: workspace\n',
+        ),
+      ]) {
+        fileSystem.file(path)
+          ..createSync(recursive: true)
+          ..writeAsStringSync(content);
+      }
+
+      final wsRoot = testHarness.rootForPath(wsPath);
+      testHarness.mcpClient.addRoot(wsRoot);
+
+      Map<String, Object?>? receivedListParams;
+      final headlessDtd = await startBroker(
+        projectRoot: wsPath,
+        onListPreviews: (params) {
+          receivedListParams = params;
+          return previewListResponse([
+            previewItem('package:pkg_a/a.dart::aPreview', name: 'A'),
+          ]);
+        },
+        onSyncPreviews: (_) => syncOkResponse(),
+        onCapturePreview: (params) => captureOkResponse(
+          previewId: params['previewId'],
+          name: 'B',
+          unchangedFromPrevious: false,
+        ),
+      );
+
+      final startedWorkingDirs = <String?>[];
+      stubHeadlessSpawn((workingDirectory) {
+        startedWorkingDirs.add(workingDirectory);
+        return _ControllableProcess(pid: 8888)..emitStdout(
+          startedEventLine(dtdUri: headlessDtd.uri, projectRoot: wsPath),
+        );
+      });
+
+      expect(
+        (await callListPreviews(
+          root: 'file://$pkgAPath',
+          fileUri: 'lib/a.dart',
+        )).isError,
+        isNot(true),
+      );
+      expect(startedWorkingDirs, [wsPath]);
+      expect(receivedListParams, {
+        'fileUri': 'file://$pkgAPath/lib/a.dart',
+        'sync': true,
+      });
+
+      final renderResult = await callRenderPreview(
+        root: 'file://$pkgBPath',
+        previewId: 'package:pkg_b/b.dart::bPreview',
+      );
+      expect(renderResult.isError, isFalse);
+      expect(processManager.startedCommands, hasLength(1));
+      expect(renderResult.structuredContent!['root'], wsRoot.uri);
+
+      final stopResult = await callStopPreview(
+        root: 'file://$nestedSubPkgPath',
+      );
+      expect(stopResult.isError, isFalse);
+      expect(stopResult.structuredContent, {'stopped': true, 'pid': 8888});
+    });
 
     test(
       'attaches to external workspace-root DTD service when only Pub Workspace '
@@ -1282,6 +2600,52 @@ Found 2 Dart Tooling Daemon instance(s):
       },
     );
 
+    test('render_widget_preview gallery aborts gallery capture when scaffold '
+        'disappears mid-capture', () async {
+      late final _FakeDtdBroker headlessDtd;
+      headlessDtd = await startBroker(
+        previewService: 'widget-preview-gallery-transient',
+        scaffoldService: 'PreviewScaffold-gallery-transient',
+        onSyncPreviews: (_) => syncOkResponse(),
+        onListPreviews: (_) => previewListResponse([
+          previewItem('package:app/a.dart::p1', name: 'P1'),
+        ]),
+        onCapturePreview: (_) {
+          headlessDtd.unregisterService('PreviewScaffold-gallery-transient');
+          throw RpcException.methodNotFound(
+            'PreviewScaffold-gallery-transient.capturePreview',
+          );
+        },
+        spawnPid: 7878,
+      );
+
+      final galleryResult = await callRenderPreview();
+      expect(galleryResult.isError, isTrue);
+      expect(textOf(galleryResult), contains('RPC error'));
+      expect(processManager.killedPids, isEmpty);
+    });
+
+    test('omits non-http/https webPreviewUri from structuredContent and '
+        'livePreviewUrl', () async {
+      await startBroker(
+        webPreviewUri: 'javascript:alert(1)',
+        onSyncPreviews: (_) => syncOkResponse(),
+        onCapturePreview: (params) => captureOkResponse(
+          previewId: params['previewId'],
+          renderedWidth: 100.0,
+          unchangedFromPrevious: false,
+        ),
+        spawnPid: 7979,
+      );
+
+      final renderResult = await callRenderPreview(
+        previewId: 'package:app/a.dart::p1',
+      );
+      expect(renderResult.isError, isFalse);
+      expect(renderResult.structuredContent, isNot(contains('webPreviewUri')));
+      expect(renderResult.structuredContent, isNot(contains('livePreviewUrl')));
+    });
+
     test(
       'resolves Pub Workspace ** globstar entries for nested members',
       () async {
@@ -1315,6 +2679,84 @@ Found 2 Dart Tooling Daemon instance(s):
         expect(textOf(result), contains('package:nested_pkg/a.dart::p1'));
       },
     );
+
+    test('server instructions mention widget preview tools', () {
+      expect(server.instructions, contains(ToolNames.listWidgetPreviews.name));
+      expect(server.instructions, contains(ToolNames.renderWidgetPreview.name));
+    });
+
+    test('render_widget_preview supports pumpMs, variants, warning severity, '
+        'unchangedFromPrevious, and gallery variants rejection', () async {
+      expect(
+        (await callRenderPreview(
+          extra: {
+            ParameterNames.variants: ['light', 'dark'],
+          },
+        )).isError,
+        isTrue,
+      );
+
+      final capturedParams = <Map<String, Object?>>[];
+      var returnWarningOnly = true;
+      await startBroker(
+        connect: true,
+        onSyncPreviews: (_) => syncOkResponse(reloaded: true),
+        onCapturePreview: (params) {
+          capturedParams.add(params);
+          return captureOkResponse(
+            name: 'Card',
+            renderedWidth: 320.0,
+            renderedHeight: 200.0,
+            brightness: (params['brightness'] as String?) ?? 'light',
+            textScaleFactor: params['textScaleFactor'] ?? 1.0,
+            diagnostics: returnWarningOnly
+                ? [
+                    {
+                      'phase': 'layout',
+                      'kind': 'text_truncated',
+                      'severity': 'warning',
+                      'summary': 'Text exceeded maxLines.',
+                    },
+                  ]
+                : const [],
+          );
+        },
+      );
+
+      final variantResult = await callRenderPreview(
+        previewId: _cardPreviewId,
+        extra: {
+          ParameterNames.pumpMs: 250,
+          ParameterNames.variants: ['light', 'dark', 'large_text'],
+        },
+      );
+      expect(variantResult.isError, isNot(true));
+      expect(capturedParams, hasLength(3));
+      expect(capturedParams[0]['pumpMs'], 250);
+      expect(capturedParams[1]['brightness'], 'dark');
+      expect(capturedParams[2]['textScaleFactor'], 2.0);
+      expect(variantResult.content, hasLength(4));
+      expect(
+        variantResult.content.where((c) => c.type == ImageContent.expectedType),
+        hasLength(3),
+      );
+      expect(textOf(variantResult), contains('warning(s)'));
+      expect(variantResult.structuredContent?['variants'], hasLength(3));
+
+      returnWarningOnly = false;
+      expect(
+        (await callRenderPreview(
+          previewId: _cardPreviewId,
+        )).structuredContent?['unchangedFromPrevious'],
+        isFalse,
+      );
+      expect(
+        (await callRenderPreview(
+          previewId: _cardPreviewId,
+        )).structuredContent?['unchangedFromPrevious'],
+        isTrue,
+      );
+    });
   });
 }
 

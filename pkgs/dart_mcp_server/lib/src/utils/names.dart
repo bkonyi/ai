@@ -11,12 +11,14 @@ extension ParameterNames on Never {
   static const brightness = 'brightness';
   static const column = 'column';
   static const command = 'command';
+  static const devicePixelRatio = 'devicePixelRatio';
   static const directory = 'directory';
   static const dtdUri = 'dtdUri';
   static const empty = 'empty';
   static const enabled = 'enabled';
   static const fileUri = 'fileUri';
   static const height = 'height';
+  static const includeImage = 'includeImage';
   static const isolateId = 'isolateId';
   static const line = 'line';
   static const method = 'method';
@@ -28,6 +30,7 @@ extension ParameterNames on Never {
   static const position = 'position';
   static const previewId = 'previewId';
   static const projectType = 'projectType';
+  static const pumpMs = 'pumpMs';
   static const query = 'query';
   static const root = 'root';
   static const roots = 'roots';
@@ -39,6 +42,7 @@ extension ParameterNames on Never {
   static const uri = 'uri';
   static const uris = 'uris';
   static const userJourney = 'user_journey';
+  static const variants = 'variants';
   static const webLaunchUri = 'webLaunchUri';
   static const width = 'width';
 }
@@ -64,6 +68,7 @@ enum ToolNames {
   pub('pub'),
   pubDevSearch('pub_dev_search'),
   readPackageUris('read_package_uris'),
+  renderWidgetPreview('render_widget_preview'),
   ripGrepPackages('rip_grep_packages'),
   roots('roots'),
   runTests('run_tests'),

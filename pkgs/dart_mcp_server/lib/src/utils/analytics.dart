@@ -241,7 +241,17 @@ final class CallToolMetrics extends CustomMetrics {
   };
 }
 
-enum ResourceKind { runtimeErrors }
+/// Kinds of MCP resources whose reads are tracked in analytics.
+enum ResourceKind {
+  /// Active runtime errors resource.
+  runtimeErrors,
+
+  /// Interactive MCP App viewer HTML for Flutter widget previews.
+  widgetPreviewViewer,
+
+  /// Latest interactive widget preview selection coordinates and PNG crops.
+  widgetPreviewSelection,
+}
 
 /// Extension which tracks failure reasons for [CallToolResult] objects in an
 /// [Expando].
@@ -277,6 +287,7 @@ enum CallToolFailureReason {
   noSuchCommand,
   nonZeroExitCode,
   mustSpecifyDtdUri,
+  previewRenderErrors,
   processException,
   rpcError,
   timeout,
@@ -295,23 +306,43 @@ extension WithCustomMetrics on CallToolResult {
 
 /// Custom metrics attached to widget preview tool calls.
 final class WidgetPreviewMetrics extends CustomMetrics {
-  WidgetPreviewMetrics({this.coldStart, this.previewCount});
+  WidgetPreviewMetrics({
+    this.captureMs,
+    this.coldStart,
+    this.errorCount,
+    this.previewCount,
+    this.syncMs,
+  });
+
+  /// Elapsed duration in milliseconds spent capturing preview snapshots.
+  final int? captureMs;
 
   /// Whether this tool call spawned a fresh headless widget preview session.
   final bool? coldStart;
 
+  /// Number of previews that reported compile, build, layout, or RPC errors.
+  final int? errorCount;
+
   /// Total number of previews returned or rendered by the tool call.
   final int? previewCount;
 
+  /// Elapsed duration in milliseconds spent syncing and compiling edits.
+  final int? syncMs;
+
   @override
   Map<String, Object> toMap() => {
+    _captureMs: ?captureMs,
     _coldStart: ?coldStart,
+    _errorCount: ?errorCount,
     _previewCount: ?previewCount,
+    _syncMs: ?syncMs,
   };
 }
 
+const _captureMs = 'captureMs';
 const _coldStart = 'coldStart';
 const _elapsedMilliseconds = 'elapsedMilliseconds';
+const _errorCount = 'errorCount';
 const _errorType = 'errorType';
 const _failureReason = 'failureReason';
 const _kind = 'kind';
@@ -319,6 +350,7 @@ const _length = 'length';
 const _name = 'name';
 const _previewCount = 'previewCount';
 const _success = 'success';
+const _syncMs = 'syncMs';
 const _tool = 'tool';
 const _withArguments = 'withArguments';
 const _supportsElicitation = 'supportsElicitation';
